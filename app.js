@@ -445,7 +445,7 @@
 
   const listEl = document.getElementById("itinerary-list");
   const statusBannerEl = document.getElementById("status-banner");
-  const itineraryCardEl = document.getElementById("itinerary-card");
+  const itinerarySectionEl = document.getElementById("itinerary-section");
   const welcomeCardEl = document.getElementById("welcome-card");
 
   function updateStatusBanner(msg) {
@@ -466,10 +466,18 @@
     );
   }
 
+  function updateHeaderActionState() {
+    const hasData = itinerary.length > 0;
+    ["edit-itinerary-btn", "clear-data-btn", "mobile-edit-btn", "mobile-clear-btn"].forEach((id) => {
+      document.getElementById(id).disabled = !hasData;
+    });
+  }
+
   function renderItinerary() {
     const sorted = sortedItinerary();
-    itineraryCardEl.hidden = sorted.length === 0;
+    itinerarySectionEl.hidden = sorted.length === 0;
     welcomeCardEl.hidden = sorted.length > 0;
+    updateHeaderActionState();
 
     listEl.querySelectorAll(".entry-card").forEach((n) => n.remove());
 
@@ -1123,10 +1131,7 @@
       overlayId: "clear-data-modal-overlay",
       closeIds: ["clear-data-modal-close", "clear-data-cancel-btn"],
     });
-    document.getElementById("clear-data-btn").addEventListener("click", () => {
-      if (itinerary.length === 0) return;
-      clearDataModal.open();
-    });
+    document.getElementById("clear-data-btn").addEventListener("click", clearDataModal.open);
     document.getElementById("clear-data-confirm-btn").addEventListener("click", () => {
       clearAllData();
       clearDataModal.close();
@@ -1165,6 +1170,10 @@
     document.getElementById("mobile-clear-btn").addEventListener("click", () => {
       closeMobileMenu();
       document.getElementById("clear-data-btn").click();
+    });
+    document.getElementById("mobile-edit-btn").addEventListener("click", () => {
+      closeMobileMenu();
+      document.getElementById("edit-itinerary-btn").click();
     });
 
     resolveAllPending();

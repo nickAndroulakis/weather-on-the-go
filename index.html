@@ -27,11 +27,13 @@
   <div class="app">
     <header class="app-header">
       <div class="header-actions">
+        <button type="button" id="edit-itinerary-btn" class="corner-icon-btn" aria-label="Edit itinerary"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>
         <button type="button" id="clear-data-btn" class="corner-icon-btn" aria-label="Clear all data"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
         <button type="button" id="theme-toggle-btn" class="corner-icon-btn" aria-label="Switch to light theme"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
         <button type="button" id="hamburger-btn" class="corner-icon-btn hamburger-btn" aria-label="Menu" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
       </div>
       <div id="mobile-menu" class="mobile-menu" hidden>
+        <button type="button" id="mobile-edit-btn" class="mobile-menu-item"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Edit itinerary</button>
         <button type="button" id="mobile-theme-btn" class="mobile-menu-item"><i class="fa-solid fa-circle-half-stroke" aria-hidden="true"></i> Toggle theme</button>
         <button type="button" id="mobile-clear-btn" class="mobile-menu-item"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear all data</button>
       </div>
@@ -52,18 +54,10 @@
         </ol>
       </section>
 
-      <section class="card" id="itinerary-card" hidden>
-        <div class="itinerary-header">
-          <h2>Your itinerary</h2>
-          <div class="itinerary-controls">
-            <button type="button" id="edit-itinerary-btn" class="icon-btn" aria-label="Edit itinerary"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>
-          </div>
-        </div>
-        <div id="itinerary-body">
-          <div id="status-banner" class="status-banner" hidden></div>
-          <div id="itinerary-list" class="itinerary-list"></div>
-        </div>
-      </section>
+      <div id="itinerary-section" hidden>
+        <div id="status-banner" class="status-banner" hidden></div>
+        <div id="itinerary-list" class="itinerary-list"></div>
+      </div>
     </main>
 
     <footer class="app-footer">

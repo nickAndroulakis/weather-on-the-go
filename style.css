@@ -64,7 +64,7 @@ code {
 .app-header {
   position: relative;
   text-align: center;
-  padding: 24px 100px 8px;
+  padding: 24px 150px 8px;
 }
 
 .header-actions {
@@ -90,6 +90,11 @@ code {
   flex-shrink: 0;
 }
 .corner-icon-btn:hover { filter: brightness(1.15); }
+.corner-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  filter: none;
+}
 
 .hamburger-btn { display: none; }
 
@@ -126,6 +131,11 @@ code {
 }
 .mobile-menu-item:hover { background: var(--bg-alt); }
 .mobile-menu-item .fa-trash-can { color: var(--danger); }
+.mobile-menu-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.mobile-menu-item:disabled:hover { background: transparent; }
 
 .app-header h1 {
   margin: 0 0 4px;
@@ -263,21 +273,6 @@ input[type="text"]:focus {
 .feedback.success { color: var(--success); }
 .feedback.error { color: var(--danger); }
 
-.itinerary-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.itinerary-controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 .icon-btn {
   width: 36px;
   height: 36px;
@@ -294,8 +289,6 @@ input[type="text"]:focus {
 }
 .icon-btn:hover { color: var(--text); background: var(--card); }
 
-.itinerary-header h2 { margin: 0; }
-
 .chevron {
   color: var(--text-dim);
   display: inline-block;
@@ -304,7 +297,7 @@ input[type="text"]:focus {
 }
 
 .status-banner {
-  margin-top: 14px;
+  margin-bottom: 14px;
   padding: 10px 14px;
   border-radius: 8px;
   background: rgba(77, 163, 255, 0.12);
@@ -313,14 +306,11 @@ input[type="text"]:focus {
   color: var(--accent);
 }
 
-.empty-state {
-  color: var(--text-dim);
-  text-align: center;
-  padding: 30px 10px;
+#itinerary-section {
+  margin-top: 20px;
 }
 
 .itinerary-list {
-  margin-top: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -329,7 +319,7 @@ input[type="text"]:focus {
 .entry-card {
   border: 1px solid var(--card-border);
   border-radius: 10px;
-  background: var(--bg-alt);
+  background: var(--card);
   padding: 14px 16px;
 }
 
@@ -430,7 +420,7 @@ input[type="time"]:focus {
 }
 
 .route-stop {
-  background: var(--card);
+  background: var(--bg-alt);
   border: 1px solid var(--card-border);
   border-radius: 8px;
   padding: 10px 12px;
@@ -806,6 +796,7 @@ input[type="time"]:focus {
 
   .app-header { padding-left: 52px; padding-right: 52px; }
 
+  #edit-itinerary-btn,
   #clear-data-btn,
   #theme-toggle-btn {
     display: none;
