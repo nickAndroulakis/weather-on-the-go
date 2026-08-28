@@ -163,7 +163,6 @@
    */
   let itinerary = [];
   let viewMode = "simple"; // 'simple' | 'detailed'
-  let itineraryCollapsed = false;
   const collapsedDays = new Set(); // day ids collapsed by the user
   const geocodeCache = new Map(); // location(lowercased) -> geo result
   const forecastCache = new Map(); // `${lat},${lon},${date}` -> forecast data
@@ -447,8 +446,6 @@
 
   const listEl = document.getElementById("itinerary-list");
   const statusBannerEl = document.getElementById("status-banner");
-  const itineraryBodyEl = document.getElementById("itinerary-body");
-  const itineraryCollapseBtn = document.getElementById("itinerary-collapse-btn");
   const itineraryCardEl = document.getElementById("itinerary-card");
   const welcomeCardEl = document.getElementById("welcome-card");
 
@@ -474,12 +471,6 @@
     const sorted = sortedItinerary();
     itineraryCardEl.hidden = sorted.length === 0;
     welcomeCardEl.hidden = sorted.length > 0;
-
-    itineraryBodyEl.hidden = itineraryCollapsed;
-    itineraryCollapseBtn.setAttribute("aria-expanded", String(!itineraryCollapsed));
-    const itineraryChevron = itineraryCollapseBtn.querySelector(".chevron");
-    itineraryChevron.classList.toggle("fa-chevron-down", !itineraryCollapsed);
-    itineraryChevron.classList.toggle("fa-chevron-right", itineraryCollapsed);
 
     listEl.querySelectorAll(".entry-card").forEach((n) => n.remove());
 
@@ -542,8 +533,8 @@
     renderItinerary();
   }
 
-  function scrollToClosestDay() {
-    if (!itinerary.length) return;
+  function closestDay() {
+    if (!itinerary.length) return null;
     const today = todayStr();
     let closest = itinerary[0];
     let bestDiff = Infinity;
@@ -554,6 +545,12 @@
         closest = day;
       }
     }
+    return closest;
+  }
+
+  function scrollToClosestDay() {
+    const closest = closestDay();
+    if (!closest) return;
     requestAnimationFrame(() => {
       const el = listEl.querySelector(`[data-day-id="${closest.id}"]`);
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -949,6 +946,11 @@
   function init() {
     itinerary = loadItinerary();
 
+    const keepExpanded = closestDay();
+    itinerary.forEach((day) => {
+      if (!keepExpanded || day.id !== keepExpanded.id) collapsedDays.add(day.id);
+    });
+
     const form = document.getElementById("entry-form");
     const dateInput = document.getElementById("entry-date");
     const timeInput = document.getElementById("entry-time");
@@ -1028,11 +1030,6 @@
         document.querySelectorAll(".toggle-btn").forEach((b) => b.classList.toggle("active", b === btn));
         renderItinerary();
       });
-    });
-
-    itineraryCollapseBtn.addEventListener("click", () => {
-      itineraryCollapsed = !itineraryCollapsed;
-      renderItinerary();
     });
 
     applyTheme(document.documentElement.getAttribute("data-theme") || "dark");

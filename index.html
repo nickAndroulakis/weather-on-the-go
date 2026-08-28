@@ -26,10 +26,11 @@
 <body>
   <div class="app">
     <header class="app-header">
-      <button type="button" id="clear-data-btn" class="corner-icon-btn corner-left" aria-label="Clear all data"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
-      <button type="button" id="theme-toggle-btn" class="corner-icon-btn corner-right" aria-label="Switch to light theme"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
-
-      <button type="button" id="hamburger-btn" class="corner-icon-btn corner-right hamburger-btn" aria-label="Menu" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
+      <div class="header-actions">
+        <button type="button" id="clear-data-btn" class="corner-icon-btn" aria-label="Clear all data"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
+        <button type="button" id="theme-toggle-btn" class="corner-icon-btn" aria-label="Switch to light theme"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
+        <button type="button" id="hamburger-btn" class="corner-icon-btn hamburger-btn" aria-label="Menu" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
+      </div>
       <div id="mobile-menu" class="mobile-menu" hidden>
         <button type="button" id="mobile-theme-btn" class="mobile-menu-item"><i class="fa-solid fa-circle-half-stroke" aria-hidden="true"></i> Toggle theme</button>
         <button type="button" id="mobile-clear-btn" class="mobile-menu-item"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear all data</button>
@@ -53,9 +54,7 @@
 
       <section class="card" id="itinerary-card" hidden>
         <div class="itinerary-header">
-          <button type="button" id="itinerary-collapse-btn" class="chevron-btn" aria-label="Collapse itinerary" aria-expanded="true">
-            <i class="fa-solid fa-chevron-down chevron" aria-hidden="true"></i> <h2>Your itinerary</h2>
-          </button>
+          <h2>Your itinerary</h2>
           <div class="itinerary-controls">
             <div class="view-toggle" role="group" aria-label="Forecast detail level">
               <button type="button" class="toggle-btn active" data-view="simple">Simple</button>

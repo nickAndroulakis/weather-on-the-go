@@ -64,12 +64,18 @@ code {
 .app-header {
   position: relative;
   text-align: center;
-  padding: 24px 52px 8px;
+  padding: 24px 100px 8px;
+}
+
+.header-actions {
+  position: absolute;
+  top: 20px;
+  right: 0;
+  display: flex;
+  gap: 8px;
 }
 
 .corner-icon-btn {
-  position: absolute;
-  top: 20px;
   width: 40px;
   height: 40px;
   border-radius: 50%;
@@ -81,10 +87,9 @@ code {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 .corner-icon-btn:hover { filter: brightness(1.15); }
-.corner-icon-btn.corner-left { left: 0; }
-.corner-icon-btn.corner-right { right: 0; }
 
 .hamburger-btn { display: none; }
 
@@ -289,17 +294,7 @@ input[type="text"]:focus {
 }
 .icon-btn:hover { color: var(--text); background: var(--card); }
 
-.chevron-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: transparent;
-  border: none;
-  color: var(--text);
-  cursor: pointer;
-  padding: 0;
-}
-.chevron-btn h2 { margin: 0; }
+.itinerary-header h2 { margin: 0; }
 
 .chevron {
   color: var(--text-dim);
@@ -752,8 +747,10 @@ table.forecast-hourly-table th {
   .entry-form { flex-direction: column; align-items: stretch; }
   .itinerary-header { flex-direction: column; align-items: stretch; }
 
-  .corner-icon-btn.corner-left,
-  .corner-icon-btn.corner-right:not(.hamburger-btn) {
+  .app-header { padding-left: 52px; padding-right: 52px; }
+
+  #clear-data-btn,
+  #theme-toggle-btn {
     display: none;
   }
   .hamburger-btn { display: flex; }
