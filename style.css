@@ -8,6 +8,8 @@
   --text-dim: #9aa4c0;
   --accent: #4da3ff;
   --accent-dark: #2c7ce0;
+  --brand: #3b82f6;
+  --brand-text: #06172e;
   --danger: #ff6b6b;
   --danger-dark: #d94c4c;
   --success: #4ade80;
@@ -155,8 +157,8 @@ input[type="text"]:focus {
 .btn:active { transform: translateY(1px); }
 
 .btn-primary {
-  background: var(--accent);
-  color: #06172e;
+  background: var(--brand);
+  color: var(--brand-text);
 }
 .btn-primary:hover { filter: brightness(1.1); }
 
@@ -270,8 +272,8 @@ input[type="text"]:focus {
 }
 
 .toggle-btn.active {
-  background: var(--accent);
-  color: #06172e;
+  background: var(--brand);
+  color: var(--brand-text);
   font-weight: 600;
 }
 
@@ -547,7 +549,16 @@ table.forecast-hourly-table th {
 }
 
 .app-footer p { margin: 4px 0; }
-.app-footer a { color: var(--accent); }
+.app-footer a { color: var(--accent); text-decoration: none; }
+.app-footer a:hover { text-decoration: underline; }
+
+.github-link {
+  display: inline-flex;
+  vertical-align: middle;
+  font-size: 1.1rem;
+  text-decoration: none;
+}
+.github-link:hover { color: var(--text); }
 
 #welcome-card p {
   color: var(--text-dim);
@@ -580,8 +591,8 @@ table.forecast-hourly-table th {
   height: 56px;
   border-radius: 50%;
   border: none;
-  background: var(--accent);
-  color: #06172e;
+  background: var(--brand);
+  color: var(--brand-text);
   font-size: 1.8rem;
   line-height: 1;
   cursor: pointer;

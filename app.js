@@ -5,39 +5,44 @@
   const MAX_FORECAST_DAYS = 16; // Open-Meteo supports forecast_days 0-16 (today + 15)
   const DEFAULT_WAYPOINT_MINUTES = 12 * 60; // noon, used when a stop has no time set
 
+  // icon names are Font Awesome Free solid icon classes (without the "fa-" prefix)
   const WEATHER_CODES = {
-    0: ["Clear sky", "☀️"],
-    1: ["Mainly clear", "🌤️"],
-    2: ["Partly cloudy", "⛅"],
-    3: ["Overcast", "☁️"],
-    45: ["Fog", "🌫️"],
-    48: ["Rime fog", "🌫️"],
-    51: ["Light drizzle", "🌦️"],
-    53: ["Moderate drizzle", "🌦️"],
-    55: ["Dense drizzle", "🌦️"],
-    56: ["Light freezing drizzle", "🌧️"],
-    57: ["Dense freezing drizzle", "🌧️"],
-    61: ["Slight rain", "🌧️"],
-    63: ["Moderate rain", "🌧️"],
-    65: ["Heavy rain", "🌧️"],
-    66: ["Light freezing rain", "🌧️"],
-    67: ["Heavy freezing rain", "🌧️"],
-    71: ["Slight snow", "🌨️"],
-    73: ["Moderate snow", "🌨️"],
-    75: ["Heavy snow", "🌨️"],
-    77: ["Snow grains", "🌨️"],
-    80: ["Slight rain showers", "🌦️"],
-    81: ["Moderate rain showers", "🌦️"],
-    82: ["Violent rain showers", "⛈️"],
-    85: ["Slight snow showers", "🌨️"],
-    86: ["Heavy snow showers", "🌨️"],
-    95: ["Thunderstorm", "⛈️"],
-    96: ["Thunderstorm w/ hail", "⛈️"],
-    99: ["Severe thunderstorm", "⛈️"],
+    0: ["Clear sky", "sun"],
+    1: ["Mainly clear", "cloud-sun"],
+    2: ["Partly cloudy", "cloud-sun"],
+    3: ["Overcast", "cloud"],
+    45: ["Fog", "smog"],
+    48: ["Rime fog", "smog"],
+    51: ["Light drizzle", "cloud-sun-rain"],
+    53: ["Moderate drizzle", "cloud-sun-rain"],
+    55: ["Dense drizzle", "cloud-sun-rain"],
+    56: ["Light freezing drizzle", "cloud-rain"],
+    57: ["Dense freezing drizzle", "cloud-rain"],
+    61: ["Slight rain", "cloud-rain"],
+    63: ["Moderate rain", "cloud-rain"],
+    65: ["Heavy rain", "cloud-rain"],
+    66: ["Light freezing rain", "cloud-rain"],
+    67: ["Heavy freezing rain", "cloud-rain"],
+    71: ["Slight snow", "snowflake"],
+    73: ["Moderate snow", "snowflake"],
+    75: ["Heavy snow", "snowflake"],
+    77: ["Snow grains", "snowflake"],
+    80: ["Slight rain showers", "cloud-sun-rain"],
+    81: ["Moderate rain showers", "cloud-sun-rain"],
+    82: ["Violent rain showers", "cloud-bolt"],
+    85: ["Slight snow showers", "snowflake"],
+    86: ["Heavy snow showers", "snowflake"],
+    95: ["Thunderstorm", "cloud-bolt"],
+    96: ["Thunderstorm w/ hail", "cloud-bolt"],
+    99: ["Severe thunderstorm", "cloud-bolt"],
   };
 
   function weatherInfo(code) {
-    return WEATHER_CODES[code] || ["Unknown", "❔"];
+    return WEATHER_CODES[code] || ["Unknown", "circle-question"];
+  }
+
+  function iconHtml(name, extraClass) {
+    return `<i class="fa-solid fa-${name}${extraClass ? ` ${extraClass}` : ""}" aria-hidden="true"></i>`;
   }
 
   // ---------- date/time helpers (all local-time, no UTC shifting) ----------
@@ -472,7 +477,9 @@
 
     itineraryBodyEl.hidden = itineraryCollapsed;
     itineraryCollapseBtn.setAttribute("aria-expanded", String(!itineraryCollapsed));
-    itineraryCollapseBtn.querySelector(".chevron").textContent = itineraryCollapsed ? "▸" : "▾";
+    const itineraryChevron = itineraryCollapseBtn.querySelector(".chevron");
+    itineraryChevron.classList.toggle("fa-chevron-down", !itineraryCollapsed);
+    itineraryChevron.classList.toggle("fa-chevron-right", itineraryCollapsed);
 
     listEl.querySelectorAll(".entry-card").forEach((n) => n.remove());
 
@@ -500,9 +507,9 @@
       toggleDayCollapsed(day.id);
     });
 
-    const chevron = document.createElement("span");
-    chevron.className = "chevron day-chevron";
-    chevron.textContent = isCollapsed ? "▸" : "▾";
+    const chevron = document.createElement("i");
+    chevron.className = `fa-solid ${isCollapsed ? "fa-chevron-right" : "fa-chevron-down"} chevron day-chevron`;
+    chevron.setAttribute("aria-hidden", "true");
     top.appendChild(chevron);
 
     const meta = document.createElement("div");
@@ -565,7 +572,7 @@
   function renderRouteLabel(waypoints) {
     return waypoints
       .map((w) => escapeHtml(w.geo ? w.geo.resolvedName : w.location))
-      .join(" &rarr; ");
+      .join(` ${iconHtml("arrow-right", "route-label-arrow")} `);
   }
 
   function renderWaypointChip(day, w) {
@@ -578,7 +585,7 @@
     const removeBtn = document.createElement("button");
     removeBtn.className = "chip-remove";
     removeBtn.setAttribute("aria-label", "Remove stop");
-    removeBtn.textContent = "✕";
+    removeBtn.innerHTML = iconHtml("xmark");
     removeBtn.addEventListener("click", () => removeWaypoint(day.id, w.id));
     chip.appendChild(removeBtn);
     return chip;
@@ -673,15 +680,15 @@
 
       wrap.innerHTML = `
         <div class="forecast-simple">
-          <div class="forecast-icon">${icon}</div>
+          <div class="forecast-icon">${iconHtml(icon)}</div>
           <div>
             <div class="forecast-temps">${hi}° <span class="lo">/ ${lo}°</span></div>
             <div class="forecast-desc">${escapeHtml(desc)}</div>
           </div>
           <div class="forecast-stats">
-            ${precipProb !== null ? `<span>🌧️ ${precipProb}% chance</span>` : ""}
-            ${precipSum !== null ? `<span>💧 ${precipSum}mm</span>` : ""}
-            ${wind !== null ? `<span>💨 ${wind} km/h</span>` : ""}
+            ${precipProb !== null ? `<span>${iconHtml("umbrella")} ${precipProb}% chance</span>` : ""}
+            ${precipSum !== null ? `<span>${iconHtml("droplet")} ${precipSum}mm</span>` : ""}
+            ${wind !== null ? `<span>${iconHtml("wind")} ${wind} km/h</span>` : ""}
           </div>
         </div>
       `;
@@ -702,17 +709,17 @@
       stop.innerHTML = `
         <div class="route-stop-time">${timeLabel}</div>
         <div class="route-stop-place">${escapeHtml(w.geo ? w.geo.resolvedName : w.location)}</div>
-        <div class="route-stop-icon">${icon}</div>
+        <div class="route-stop-icon">${iconHtml(icon)}</div>
         <div class="route-stop-temp">${Math.round(temp)}°</div>
-        <div class="route-stop-desc">${escapeHtml(desc)}${precip !== null ? ` · 🌧️ ${precip}%` : ""}${
-        wind !== null ? ` · 💨 ${Math.round(wind)} km/h` : ""
+        <div class="route-stop-desc">${escapeHtml(desc)}${precip !== null ? ` · ${iconHtml("umbrella")} ${precip}%` : ""}${
+        wind !== null ? ` · ${iconHtml("wind")} ${Math.round(wind)} km/h` : ""
       }</div>
       `;
       route.appendChild(stop);
       if (i < readyWaypoints.length - 1) {
         const arrow = document.createElement("div");
         arrow.className = "route-arrow";
-        arrow.textContent = "→";
+        arrow.innerHTML = iconHtml("arrow-right");
         route.appendChild(arrow);
       }
     });
@@ -772,7 +779,7 @@
         const locCell = showLocationCol
           ? `<td>${escapeHtml((r.waypoint.geo ? r.waypoint.geo.resolvedName : r.waypoint.location).split(",")[0])}</td>`
           : "";
-        return `<tr><td>${formatHourIndex(r.hourIndex)}</td>${locCell}<td>${icon} ${temp}°</td><td>${precip}</td><td>${wind}</td></tr>`;
+        return `<tr><td>${formatHourIndex(r.hourIndex)}</td>${locCell}<td>${iconHtml(icon)} ${temp}°</td><td>${precip}</td><td>${wind}</td></tr>`;
       })
       .join("");
 
@@ -977,7 +984,7 @@
 
     const applyTheme = (theme) => {
       document.documentElement.setAttribute("data-theme", theme);
-      btn.textContent = theme === "light" ? "☀️" : "🌙";
+      btn.innerHTML = iconHtml(theme === "light" ? "sun" : "moon");
       btn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
     };
 
