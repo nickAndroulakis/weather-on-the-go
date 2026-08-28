@@ -6,47 +6,38 @@
   <title>Weather on the Go</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌦️</text></svg>" />
   <link rel="stylesheet" href="style.css" />
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem("weather-on-the-go-theme");
+        var theme = stored || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <div class="app">
     <header class="app-header">
+      <button type="button" id="theme-toggle-btn" class="theme-toggle" aria-label="Switch to light theme">🌙</button>
       <h1>🌦️ Weather on the Go</h1>
       <p class="subtitle">Plan your itinerary, get the forecast for every stop.</p>
     </header>
 
     <main>
-      <section class="card" id="add-entry-card">
-        <h2>Add a stop to your itinerary</h2>
-        <p class="hint">Adding more than one stop on the same date turns it into a multi-location travel day — the forecast will blend between them by time.</p>
-        <form id="entry-form" class="entry-form">
-          <div class="field">
-            <label for="entry-date">Date</label>
-            <input type="date" id="entry-date" required />
-          </div>
-          <div class="field">
-            <label for="entry-time">Time <span class="optional">(optional)</span></label>
-            <input type="time" id="entry-time" />
-          </div>
-          <div class="field field-grow">
-            <label for="entry-location">Location</label>
-            <input type="text" id="entry-location" placeholder="e.g. Paris, France" required />
-          </div>
-          <button type="submit" class="btn btn-primary">Add stop</button>
-        </form>
-
-        <div class="divider"><span>or import a CSV</span></div>
-
-        <div class="csv-import">
-          <label for="csv-file" class="btn btn-secondary file-label">
-            📄 Choose CSV file
-            <input type="file" id="csv-file" accept=".csv,text/csv" hidden />
-          </label>
-          <span class="hint">Format: <code>date,time,location</code> per row (header row optional). Dates as DD/MM/YYYY (e.g. 29/08/2026), time as HH:MM (24h) — leave time blank for a single-stop day. Multiple rows with the same date become one multi-stop day.</span>
-        </div>
-        <div id="csv-feedback" class="feedback"></div>
+      <section class="card" id="welcome-card">
+        <h2>Welcome 👋</h2>
+        <p>Weather on the Go builds a weather forecast for a multi-day trip, stop by stop — no GPS needed, just tell it where you'll be and when.</p>
+        <ol class="tutorial-steps">
+          <li>Tap the <strong>+</strong> button in the bottom-left corner to add a stop — pick a date, an optional time, and a location.</li>
+          <li>Add more than one stop on the same date to build a travel day — the forecast blends between locations by time.</li>
+          <li>Prefer bulk entry? Import a CSV with <code>date,time,location</code> columns from the same panel.</li>
+          <li>Your itinerary is saved in this browser automatically. Past days are skipped and dates too far out simply show "not yet available" until they're within forecast range.</li>
+          <li>Switch between a simple daily summary and hour-by-hour detail, collapse days you don't need to see, and clear everything with one button when you're done.</li>
+        </ol>
       </section>
 
-      <section class="card" id="itinerary-card">
+      <section class="card" id="itinerary-card" hidden>
         <div class="itinerary-header">
           <button type="button" id="itinerary-collapse-btn" class="chevron-btn" aria-label="Collapse itinerary" aria-expanded="true">
             <span class="chevron">▾</span> <h2>Your itinerary</h2>
@@ -61,16 +52,53 @@
         </div>
         <div id="itinerary-body">
           <div id="status-banner" class="status-banner" hidden></div>
-          <div id="itinerary-list" class="itinerary-list">
-            <p class="empty-state" id="empty-state">No days added yet. Add your first stop above, or import a CSV.</p>
-          </div>
+          <div id="itinerary-list" class="itinerary-list"></div>
         </div>
       </section>
     </main>
 
     <footer class="app-footer">
       <p>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>. No API key, no account, no GPS required — forecasts are based only on the locations you enter.</p>
+      <p>Source on <a href="https://github.com/nickAndroulakis/weather-on-the-go" target="_blank" rel="noopener">GitHub</a> — made after critical thought by Nick Androulakis.</p>
     </footer>
+  </div>
+
+  <button type="button" id="add-stop-fab" class="fab" aria-label="Add a stop" aria-haspopup="dialog">+</button>
+
+  <div id="add-stop-modal-overlay" class="modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="add-stop-modal-title">
+      <div class="modal-header">
+        <h2 id="add-stop-modal-title">Add a stop to your itinerary</h2>
+        <button type="button" id="add-stop-modal-close" class="modal-close" aria-label="Close">✕</button>
+      </div>
+      <p class="hint">Adding more than one stop on the same date turns it into a multi-location travel day — the forecast will blend between them by time.</p>
+      <form id="entry-form" class="entry-form">
+        <div class="field">
+          <label for="entry-date">Date</label>
+          <input type="date" id="entry-date" required />
+        </div>
+        <div class="field">
+          <label for="entry-time">Time <span class="optional">(optional)</span></label>
+          <input type="time" id="entry-time" />
+        </div>
+        <div class="field field-grow">
+          <label for="entry-location">Location</label>
+          <input type="text" id="entry-location" placeholder="e.g. Paris, France" required />
+        </div>
+        <button type="submit" class="btn btn-primary">Add stop</button>
+      </form>
+
+      <div class="divider"><span>or import a CSV</span></div>
+
+      <div class="csv-import">
+        <label for="csv-file" class="btn btn-secondary file-label">
+          📄 Choose CSV file
+          <input type="file" id="csv-file" accept=".csv,text/csv" hidden />
+        </label>
+        <span class="hint">Format: <code>date,time,location</code> per row (header row optional). Dates as DD/MM/YYYY (e.g. 29/08/2026), time as HH:MM (24h) — leave time blank for a single-stop day. Multiple rows with the same date become one multi-stop day.</span>
+      </div>
+      <div id="csv-feedback" class="feedback"></div>
+    </div>
   </div>
 
   <script src="app.js"></script>

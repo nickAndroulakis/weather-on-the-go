@@ -441,13 +441,11 @@
   // ---------- rendering ----------
 
   const listEl = document.getElementById("itinerary-list");
-  const emptyStateEl = document.getElementById("empty-state");
   const statusBannerEl = document.getElementById("status-banner");
   const itineraryBodyEl = document.getElementById("itinerary-body");
   const itineraryCollapseBtn = document.getElementById("itinerary-collapse-btn");
-  const mainEl = document.querySelector("main");
-  const addEntryCardEl = document.getElementById("add-entry-card");
   const itineraryCardEl = document.getElementById("itinerary-card");
+  const welcomeCardEl = document.getElementById("welcome-card");
 
   function updateStatusBanner(msg) {
     statusBannerEl.textContent = msg;
@@ -467,23 +465,15 @@
     );
   }
 
-  function updateAddCardPosition() {
-    if (itinerary.length > 0) {
-      mainEl.appendChild(addEntryCardEl);
-    } else {
-      mainEl.insertBefore(addEntryCardEl, itineraryCardEl);
-    }
-  }
-
   function renderItinerary() {
-    updateAddCardPosition();
+    const sorted = sortedItinerary();
+    itineraryCardEl.hidden = sorted.length === 0;
+    welcomeCardEl.hidden = sorted.length > 0;
 
     itineraryBodyEl.hidden = itineraryCollapsed;
     itineraryCollapseBtn.setAttribute("aria-expanded", String(!itineraryCollapsed));
     itineraryCollapseBtn.querySelector(".chevron").textContent = itineraryCollapsed ? "▸" : "▾";
 
-    const sorted = sortedItinerary();
-    emptyStateEl.hidden = sorted.length > 0;
     listEl.querySelectorAll(".entry-card").forEach((n) => n.remove());
 
     for (const day of sorted) {
@@ -945,8 +935,60 @@
       renderItinerary();
     });
 
+    initModal(dateInput);
+    initThemeToggle();
+
     resolveAllPending();
     scrollToClosestDay();
+  }
+
+  // ---------- add-stop modal ----------
+
+  function initModal(dateInput) {
+    const fab = document.getElementById("add-stop-fab");
+    const overlay = document.getElementById("add-stop-modal-overlay");
+    const closeBtn = document.getElementById("add-stop-modal-close");
+
+    const openModal = () => {
+      overlay.hidden = false;
+      dateInput.focus();
+    };
+    const closeModal = () => {
+      overlay.hidden = true;
+      fab.focus();
+    };
+
+    fab.addEventListener("click", openModal);
+    closeBtn.addEventListener("click", closeModal);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) closeModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !overlay.hidden) closeModal();
+    });
+  }
+
+  // ---------- theme toggle ----------
+
+  const THEME_KEY = "weather-on-the-go-theme";
+
+  function initThemeToggle() {
+    const btn = document.getElementById("theme-toggle-btn");
+
+    const applyTheme = (theme) => {
+      document.documentElement.setAttribute("data-theme", theme);
+      btn.textContent = theme === "light" ? "☀️" : "🌙";
+      btn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+    };
+
+    applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+
+    btn.addEventListener("click", () => {
+      const current = document.documentElement.getAttribute("data-theme") || "dark";
+      const next = current === "light" ? "dark" : "light";
+      localStorage.setItem(THEME_KEY, next);
+      applyTheme(next);
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);
