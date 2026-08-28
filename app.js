@@ -520,21 +520,12 @@
       ${renderTag(day)}
     `;
 
-    const actions = document.createElement("div");
-    actions.className = "entry-actions";
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "btn btn-secondary btn-small";
-    removeBtn.textContent = "Remove day";
-    removeBtn.addEventListener("click", () => removeDay(day.id));
-    actions.appendChild(removeBtn);
-
     top.appendChild(meta);
-    top.appendChild(actions);
     card.appendChild(top);
 
     const waypointsEl = document.createElement("div");
     waypointsEl.className = "waypoint-chips";
-    waypoints.forEach((w) => waypointsEl.appendChild(renderWaypointChip(day, w)));
+    waypoints.forEach((w) => waypointsEl.appendChild(renderWaypointChip(w)));
     card.appendChild(waypointsEl);
 
     const forecastEl = document.createElement("div");
@@ -575,19 +566,13 @@
       .join(` ${iconHtml("arrow-right", "route-label-arrow")} `);
   }
 
-  function renderWaypointChip(day, w) {
+  function renderWaypointChip(w) {
     const chip = document.createElement("span");
     chip.className = "waypoint-chip";
     const timeLabel = formatTimeLabel(w.time);
     chip.innerHTML = `${timeLabel ? `<b>${timeLabel}</b> · ` : ""}${escapeHtml(
       w.geo ? w.geo.resolvedName : w.location
     )}`;
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "chip-remove";
-    removeBtn.setAttribute("aria-label", "Remove stop");
-    removeBtn.innerHTML = iconHtml("xmark");
-    removeBtn.addEventListener("click", () => removeWaypoint(day.id, w.id));
-    chip.appendChild(removeBtn);
     return chip;
   }
 
@@ -858,12 +843,6 @@
     renderItinerary();
   }
 
-  function removeDay(dayId) {
-    itinerary = itinerary.filter((d) => d.id !== dayId);
-    persistItinerary();
-    renderItinerary();
-  }
-
   function clearAllData() {
     itinerary = [];
     geocodeCache.clear();
@@ -872,6 +851,97 @@
     localStorage.removeItem(STORAGE_KEY);
     renderItinerary();
     hideStatusBanner();
+  }
+
+  // ---------- edit itinerary (flattened step list) ----------
+
+  function renderEditStepsList() {
+    const container = document.getElementById("edit-steps-list");
+    container.innerHTML = "";
+
+    const steps = [];
+    for (const day of sortedItinerary()) {
+      for (const w of sortedWaypoints(day)) {
+        steps.push({ day, waypoint: w });
+      }
+    }
+
+    if (!steps.length) {
+      container.innerHTML = `<p class="placeholder-msg">No stops left to edit.</p>`;
+      return;
+    }
+
+    for (const { day, waypoint } of steps) {
+      const { rest } = formatDisplayDate(day.date);
+      const timeLabel = formatTimeLabel(waypoint.time);
+      const place = waypoint.geo ? waypoint.geo.resolvedName : waypoint.location;
+
+      const row = document.createElement("div");
+      row.className = "edit-step-row";
+      row.innerHTML = `
+        <div class="edit-step-info">
+          <div class="edit-step-date">${rest}${timeLabel ? ` · ${timeLabel}` : ""}</div>
+          <div class="edit-step-location">${escapeHtml(place)}</div>
+        </div>
+      `;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.className = "icon-btn edit-step-remove";
+      removeBtn.setAttribute("aria-label", `Remove ${place}`);
+      removeBtn.innerHTML = iconHtml("trash-can");
+      removeBtn.addEventListener("click", () => {
+        removeWaypoint(day.id, waypoint.id);
+        renderEditStepsList();
+      });
+      row.appendChild(removeBtn);
+
+      container.appendChild(row);
+    }
+  }
+
+  // ---------- modal helper ----------
+
+  function setupModal({ overlayId, closeIds = [], onOpen, onClose }) {
+    const overlay = document.getElementById(overlayId);
+
+    const open = () => {
+      overlay.hidden = false;
+      if (onOpen) onOpen();
+    };
+    const close = () => {
+      overlay.hidden = true;
+      if (onClose) onClose();
+    };
+
+    closeIds.forEach((id) => {
+      document.getElementById(id).addEventListener("click", close);
+    });
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) close();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !overlay.hidden) close();
+    });
+
+    return { open, close };
+  }
+
+  // ---------- theme ----------
+
+  const THEME_KEY = "weather-on-the-go-theme";
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    const btn = document.getElementById("theme-toggle-btn");
+    btn.innerHTML = iconHtml(theme === "light" ? "sun" : "moon");
+    btn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+  }
+
+  function toggleTheme() {
+    const current = document.documentElement.getAttribute("data-theme") || "dark";
+    const next = current === "light" ? "dark" : "light";
+    localStorage.setItem(THEME_KEY, next);
+    applyTheme(next);
   }
 
   // ---------- wiring ----------
@@ -884,6 +954,14 @@
     const timeInput = document.getElementById("entry-time");
     const locationInput = document.getElementById("entry-location");
     dateInput.min = todayStr();
+
+    const addStopModal = setupModal({
+      overlayId: "add-stop-modal-overlay",
+      closeIds: ["add-stop-modal-close"],
+      onOpen: () => dateInput.focus(),
+      onClose: () => document.getElementById("add-stop-fab").focus(),
+    });
+    document.getElementById("add-stop-fab").addEventListener("click", addStopModal.open);
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -914,6 +992,7 @@
         addStops(parsed);
         csvFeedback.textContent = `Imported ${parsed.length} stop(s) across ${dayCount} day(s) from CSV.`;
         csvFeedback.className = "feedback success";
+        addStopModal.close();
       } catch (err) {
         console.error(err);
         csvFeedback.textContent = "Failed to read CSV file.";
@@ -923,11 +1002,25 @@
       }
     });
 
+    const clearDataModal = setupModal({
+      overlayId: "clear-data-modal-overlay",
+      closeIds: ["clear-data-modal-close", "clear-data-cancel-btn"],
+    });
     document.getElementById("clear-data-btn").addEventListener("click", () => {
       if (itinerary.length === 0) return;
-      const ok = confirm("Clear all saved itinerary data? This cannot be undone.");
-      if (ok) clearAllData();
+      clearDataModal.open();
     });
+    document.getElementById("clear-data-confirm-btn").addEventListener("click", () => {
+      clearAllData();
+      clearDataModal.close();
+    });
+
+    const editModal = setupModal({
+      overlayId: "edit-modal-overlay",
+      closeIds: ["edit-modal-close"],
+      onOpen: renderEditStepsList,
+    });
+    document.getElementById("edit-itinerary-btn").addEventListener("click", editModal.open);
 
     document.querySelectorAll(".toggle-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -942,60 +1035,36 @@
       renderItinerary();
     });
 
-    initModal(dateInput);
-    initThemeToggle();
+    applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+    document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
+
+    const hamburgerBtn = document.getElementById("hamburger-btn");
+    const mobileMenu = document.getElementById("mobile-menu");
+    const closeMobileMenu = () => {
+      mobileMenu.hidden = true;
+      hamburgerBtn.setAttribute("aria-expanded", "false");
+    };
+    hamburgerBtn.addEventListener("click", () => {
+      const willOpen = mobileMenu.hidden;
+      mobileMenu.hidden = !willOpen;
+      hamburgerBtn.setAttribute("aria-expanded", String(willOpen));
+    });
+    document.addEventListener("click", (e) => {
+      if (!mobileMenu.hidden && !mobileMenu.contains(e.target) && !hamburgerBtn.contains(e.target)) {
+        closeMobileMenu();
+      }
+    });
+    document.getElementById("mobile-theme-btn").addEventListener("click", () => {
+      toggleTheme();
+      closeMobileMenu();
+    });
+    document.getElementById("mobile-clear-btn").addEventListener("click", () => {
+      closeMobileMenu();
+      document.getElementById("clear-data-btn").click();
+    });
 
     resolveAllPending();
     scrollToClosestDay();
-  }
-
-  // ---------- add-stop modal ----------
-
-  function initModal(dateInput) {
-    const fab = document.getElementById("add-stop-fab");
-    const overlay = document.getElementById("add-stop-modal-overlay");
-    const closeBtn = document.getElementById("add-stop-modal-close");
-
-    const openModal = () => {
-      overlay.hidden = false;
-      dateInput.focus();
-    };
-    const closeModal = () => {
-      overlay.hidden = true;
-      fab.focus();
-    };
-
-    fab.addEventListener("click", openModal);
-    closeBtn.addEventListener("click", closeModal);
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) closeModal();
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !overlay.hidden) closeModal();
-    });
-  }
-
-  // ---------- theme toggle ----------
-
-  const THEME_KEY = "weather-on-the-go-theme";
-
-  function initThemeToggle() {
-    const btn = document.getElementById("theme-toggle-btn");
-
-    const applyTheme = (theme) => {
-      document.documentElement.setAttribute("data-theme", theme);
-      btn.innerHTML = iconHtml(theme === "light" ? "sun" : "moon");
-      btn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
-    };
-
-    applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
-
-    btn.addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme") || "dark";
-      const next = current === "light" ? "dark" : "light";
-      localStorage.setItem(THEME_KEY, next);
-      applyTheme(next);
-    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

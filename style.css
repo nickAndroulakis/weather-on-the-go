@@ -64,13 +64,12 @@ code {
 .app-header {
   position: relative;
   text-align: center;
-  padding: 24px 0 8px;
+  padding: 24px 52px 8px;
 }
 
-.theme-toggle {
+.corner-icon-btn {
   position: absolute;
   top: 20px;
-  right: 0;
   width: 40px;
   height: 40px;
   border-radius: 50%;
@@ -83,7 +82,45 @@ code {
   align-items: center;
   justify-content: center;
 }
-.theme-toggle:hover { filter: brightness(1.15); }
+.corner-icon-btn:hover { filter: brightness(1.15); }
+.corner-icon-btn.corner-left { left: 0; }
+.corner-icon-btn.corner-right { right: 0; }
+
+.hamburger-btn { display: none; }
+
+.mobile-menu {
+  position: absolute;
+  top: 64px;
+  right: 0;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 190px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  z-index: 70;
+}
+.mobile-menu[hidden] { display: none; }
+
+.mobile-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+.mobile-menu-item:hover { background: var(--bg-alt); }
+.mobile-menu-item .fa-trash-can { color: var(--danger); }
 
 .app-header h1 {
   margin: 0 0 4px;
@@ -235,6 +272,22 @@ input[type="text"]:focus {
   gap: 12px;
   flex-wrap: wrap;
 }
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: var(--bg-alt);
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.95rem;
+  flex-shrink: 0;
+}
+.icon-btn:hover { color: var(--text); background: var(--card); }
 
 .chevron-btn {
   display: inline-flex;
@@ -396,21 +449,6 @@ input[type="time"]:focus {
   font-weight: 600;
 }
 
-.chip-remove {
-  background: transparent;
-  border: none;
-  color: var(--text-dim);
-  cursor: pointer;
-  font-size: 0.7rem;
-  padding: 2px 6px;
-  border-radius: 999px;
-  line-height: 1;
-}
-.chip-remove:hover {
-  color: var(--danger);
-  background: rgba(255, 107, 107, 0.12);
-}
-
 .route-forecast {
   display: flex;
   align-items: stretch;
@@ -474,11 +512,6 @@ input[type="time"]:focus {
 .entry-tag.out-of-range { background: rgba(251, 191, 36, 0.15); color: var(--warn); }
 .entry-tag.error { background: rgba(255, 107, 107, 0.15); color: var(--danger); }
 .entry-tag.loading { background: rgba(77, 163, 255, 0.15); color: var(--accent); }
-
-.entry-actions {
-  display: flex;
-  gap: 8px;
-}
 
 .entry-forecast {
   margin-top: 12px;
@@ -629,6 +662,68 @@ table.forecast-hourly-table th {
   overflow-y: auto;
 }
 
+.modal.modal-small { max-width: 400px; }
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.btn-danger-solid {
+  background: var(--danger);
+  color: #2a0a0a;
+}
+.btn-danger-solid:hover { filter: brightness(1.1); }
+
+.edit-steps-list {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.edit-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--bg-alt);
+}
+
+.edit-step-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.edit-step-date {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.edit-step-location {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edit-step-remove {
+  color: var(--danger);
+  border-color: var(--card-border);
+  flex-shrink: 0;
+}
+.edit-step-remove:hover { background: rgba(255, 107, 107, 0.12); }
+
 .modal-header {
   display: flex;
   align-items: flex-start;
@@ -656,4 +751,10 @@ table.forecast-hourly-table th {
 @media (max-width: 520px) {
   .entry-form { flex-direction: column; align-items: stretch; }
   .itinerary-header { flex-direction: column; align-items: stretch; }
+
+  .corner-icon-btn.corner-left,
+  .corner-icon-btn.corner-right:not(.hamburger-btn) {
+    display: none;
+  }
+  .hamburger-btn { display: flex; }
 }
