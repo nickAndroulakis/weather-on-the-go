@@ -162,7 +162,6 @@
    * Waypoint: { id, time: 'HH:MM'|null, location, geo, forecast, status, error }
    */
   let itinerary = [];
-  let viewMode = "simple"; // 'simple' | 'detailed'
   const collapsedDays = new Set(); // day ids collapsed by the user
   const geocodeCache = new Map(); // location(lowercased) -> geo result
   const forecastCache = new Map(); // `${lat},${lon},${date}` -> forecast data
@@ -619,11 +618,8 @@
       return wrap;
     }
 
-    if (viewMode === "detailed") {
-      wrap.appendChild(renderDetailedForecast(readyWaypoints));
-    } else {
-      wrap.appendChild(renderSimpleForecast(readyWaypoints));
-    }
+    wrap.appendChild(renderSimpleForecast(readyWaypoints));
+    wrap.appendChild(renderTemperatureChart(buildCompositeHourly(readyWaypoints)));
 
     if (erroredWaypoints.length) {
       const p = document.createElement("p");
@@ -743,36 +739,155 @@
     return rows;
   }
 
-  function renderDetailedForecast(readyWaypoints) {
-    const wrap = document.createElement("div");
-    wrap.appendChild(renderSimpleForecast(readyWaypoints));
+  // ---------- hourly temperature chart ----------
 
-    const rows = buildCompositeHourly(readyWaypoints);
-    const showLocationCol = readyWaypoints.length > 1;
+  function renderTemperatureChart(rows) {
+    const width = 600;
+    const height = 174;
+    const padLeft = 34;
+    const padRight = 12;
+    const iconRowH = 22;
+    const padTop = 14 + iconRowH;
+    const padBottom = 22;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    const n = rows.length;
 
-    const tableWrap = document.createElement("div");
-    tableWrap.className = "forecast-hourly-table-wrap";
-    const rowsHtml = rows
-      .map((r) => {
-        const [, icon] = weatherInfo(r.code);
-        const temp = Math.round(r.temp);
-        const precip = r.precip !== null && r.precip !== undefined ? `${r.precip}%` : "–";
-        const wind = r.wind !== null && r.wind !== undefined ? `${Math.round(r.wind)} km/h` : "–";
-        const locCell = showLocationCol
-          ? `<td>${escapeHtml((r.waypoint.geo ? r.waypoint.geo.resolvedName : r.waypoint.location).split(",")[0])}</td>`
-          : "";
-        return `<tr><td>${formatHourIndex(r.hourIndex)}</td>${locCell}<td>${iconHtml(icon)} ${temp}°</td><td>${precip}</td><td>${wind}</td></tr>`;
+    const container = document.createElement("div");
+    container.className = "temp-chart";
+    if (!n) return container;
+
+    const temps = rows.map((r) => r.temp);
+    const rawMin = Math.min(...temps);
+    const rawMax = Math.max(...temps);
+    const span = Math.max(1, rawMax - rawMin);
+    const pad = Math.max(1, span * 0.15);
+    const domainMin = Math.floor(rawMin - pad);
+    const domainMax = Math.ceil(rawMax + pad);
+
+    const xAt = (i) => (n <= 1 ? padLeft + plotW / 2 : padLeft + (i / (n - 1)) * plotW);
+    const yAt = (t) => padTop + (1 - (t - domainMin) / (domainMax - domainMin)) * plotH;
+
+    const points = rows.map((r, i) => [xAt(i), yAt(r.temp)]);
+    const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+    const baseline = (padTop + plotH).toFixed(1);
+    const areaPath = `${linePath} L${points[points.length - 1][0].toFixed(1)},${baseline} L${points[0][0].toFixed(1)},${baseline} Z`;
+
+    const yTicks = [...new Set([domainMin, Math.round((domainMin + domainMax) / 2), domainMax])];
+    const yGridlines = yTicks
+      .map((t) => {
+        const y = yAt(t).toFixed(1);
+        return `<line x1="${padLeft}" y1="${y}" x2="${width - padRight}" y2="${y}" class="chart-grid" />
+          <text x="${padLeft - 6}" y="${y}" class="chart-axis-label" text-anchor="end" dominant-baseline="middle">${t}°</text>`;
       })
       .join("");
 
-    tableWrap.innerHTML = `
-      <table class="forecast-hourly-table">
-        <thead><tr><th>Time</th>${showLocationCol ? "<th>Location</th>" : ""}<th>Temp</th><th>Precip</th><th>Wind</th></tr></thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
+    const tickCount = Math.min(4, n);
+    const xTickIdxs = [
+      ...new Set(
+        tickCount <= 1
+          ? [0]
+          : Array.from({ length: tickCount }, (_, k) => Math.round((k / (tickCount - 1)) * (n - 1)))
+      ),
+    ];
+    const xTicks = xTickIdxs
+      .map((i) => `<text x="${xAt(i).toFixed(1)}" y="${height - 4}" class="chart-axis-label" text-anchor="middle">${formatHourIndex(rows[i].hourIndex)}</text>`)
+      .join("");
+
+    const last = points[points.length - 1];
+    const lastLabelY = last[1] < padTop + 12 ? last[1] + 14 : last[1] - 10;
+    const endLabel = `<text x="${last[0].toFixed(1)}" y="${lastLabelY.toFixed(1)}" class="chart-end-label" text-anchor="middle">${Math.round(rows[n - 1].temp)}°</text>`;
+
+    const iconSize = 15;
+    const hourIcons = rows
+      .map((r, i) => {
+        const [, icon] = weatherInfo(r.code);
+        const x = (xAt(i) - iconSize / 2).toFixed(1);
+        return `<foreignObject x="${x}" y="2" width="${iconSize}" height="${iconSize}"><div class="chart-hour-icon">${iconHtml(icon)}</div></foreignObject>`;
+      })
+      .join("");
+
+    container.innerHTML = `
+      <svg viewBox="0 0 ${width} ${height}" class="temp-chart-svg" role="img" aria-label="Hourly temperature, from ${Math.round(rawMin)}° to ${Math.round(rawMax)}°">
+        ${hourIcons}
+        ${yGridlines}
+        <path d="${areaPath}" class="chart-area"></path>
+        <path d="${linePath}" class="chart-line"></path>
+        ${xTicks}
+        ${endLabel}
+        <line class="chart-crosshair" x1="0" y1="${padTop}" x2="0" y2="${padTop + plotH}"></line>
+        <circle class="chart-hover-dot" r="4.5" cx="0" cy="0"></circle>
+        <g class="chart-tooltip">
+          <rect class="chart-tooltip-bg" width="132" height="52" rx="6"></rect>
+          <text class="chart-tooltip-location" x="9" y="15"></text>
+          <text class="chart-tooltip-main" x="9" y="33"></text>
+          <text class="chart-tooltip-desc" x="9" y="46"></text>
+        </g>
+        <rect class="chart-hit-area" x="${padLeft}" y="0" width="${plotW}" height="${height}" fill="transparent"></rect>
+      </svg>
     `;
-    wrap.appendChild(tableWrap);
-    return wrap;
+
+    wireChartInteraction(container, rows, { xAt, yAt, padLeft, plotW, width });
+    return container;
+  }
+
+  function wireChartInteraction(container, rows, geom) {
+    const svg = container.querySelector(".temp-chart-svg");
+    const hitArea = container.querySelector(".chart-hit-area");
+    const crosshair = container.querySelector(".chart-crosshair");
+    const dot = container.querySelector(".chart-hover-dot");
+    const tooltip = container.querySelector(".chart-tooltip");
+    const tooltipLocation = container.querySelector(".chart-tooltip-location");
+    const tooltipMain = container.querySelector(".chart-tooltip-main");
+    const tooltipDesc = container.querySelector(".chart-tooltip-desc");
+    const n = rows.length;
+
+    function showAt(index) {
+      const i = Math.max(0, Math.min(n - 1, index));
+      const row = rows[i];
+      const x = geom.xAt(i);
+      const y = geom.yAt(row.temp);
+      const [desc] = weatherInfo(row.code);
+      const place = row.waypoint.geo ? row.waypoint.geo.resolvedName : row.waypoint.location;
+
+      crosshair.setAttribute("x1", x);
+      crosshair.setAttribute("x2", x);
+      crosshair.classList.add("is-visible");
+      dot.setAttribute("cx", x);
+      dot.setAttribute("cy", y);
+      dot.classList.add("is-visible");
+
+      tooltipLocation.textContent = place.split(",")[0];
+      tooltipMain.textContent = `${formatHourIndex(row.hourIndex)} · ${Math.round(row.temp)}°`;
+      tooltipDesc.textContent = desc;
+
+      const tw = 132;
+      const th = 52;
+      let tx = x + 8;
+      if (tx + tw > geom.width - 4) tx = x - tw - 8;
+      let ty = y - th - 8;
+      if (ty < 2) ty = y + 10;
+      tooltip.setAttribute("transform", `translate(${tx}, ${ty})`);
+      tooltip.classList.add("is-visible");
+    }
+
+    function hide() {
+      crosshair.classList.remove("is-visible");
+      dot.classList.remove("is-visible");
+      tooltip.classList.remove("is-visible");
+    }
+
+    function indexFromClientX(clientX) {
+      const rect = svg.getBoundingClientRect();
+      const scale = geom.width / rect.width;
+      const localX = (clientX - rect.left) * scale;
+      const ratio = (localX - geom.padLeft) / geom.plotW;
+      return Math.round(ratio * (n - 1));
+    }
+
+    hitArea.addEventListener("pointermove", (e) => showAt(indexFromClientX(e.clientX)));
+    hitArea.addEventListener("pointerdown", (e) => showAt(indexFromClientX(e.clientX)));
+    hitArea.addEventListener("pointerleave", hide);
   }
 
   function escapeHtml(str) {
@@ -1023,14 +1138,6 @@
       onOpen: renderEditStepsList,
     });
     document.getElementById("edit-itinerary-btn").addEventListener("click", editModal.open);
-
-    document.querySelectorAll(".toggle-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        viewMode = btn.dataset.view;
-        document.querySelectorAll(".toggle-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        renderItinerary();
-      });
-    });
 
     applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
     document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
