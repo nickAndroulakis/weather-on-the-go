@@ -1,0 +1,953 @@
+(() => {
+  "use strict";
+
+  const STORAGE_KEY = "weather-on-the-go-itinerary-v2";
+  const MAX_FORECAST_DAYS = 16; // Open-Meteo supports forecast_days 0-16 (today + 15)
+  const DEFAULT_WAYPOINT_MINUTES = 12 * 60; // noon, used when a stop has no time set
+
+  const WEATHER_CODES = {
+    0: ["Clear sky", "☀️"],
+    1: ["Mainly clear", "🌤️"],
+    2: ["Partly cloudy", "⛅"],
+    3: ["Overcast", "☁️"],
+    45: ["Fog", "🌫️"],
+    48: ["Rime fog", "🌫️"],
+    51: ["Light drizzle", "🌦️"],
+    53: ["Moderate drizzle", "🌦️"],
+    55: ["Dense drizzle", "🌦️"],
+    56: ["Light freezing drizzle", "🌧️"],
+    57: ["Dense freezing drizzle", "🌧️"],
+    61: ["Slight rain", "🌧️"],
+    63: ["Moderate rain", "🌧️"],
+    65: ["Heavy rain", "🌧️"],
+    66: ["Light freezing rain", "🌧️"],
+    67: ["Heavy freezing rain", "🌧️"],
+    71: ["Slight snow", "🌨️"],
+    73: ["Moderate snow", "🌨️"],
+    75: ["Heavy snow", "🌨️"],
+    77: ["Snow grains", "🌨️"],
+    80: ["Slight rain showers", "🌦️"],
+    81: ["Moderate rain showers", "🌦️"],
+    82: ["Violent rain showers", "⛈️"],
+    85: ["Slight snow showers", "🌨️"],
+    86: ["Heavy snow showers", "🌨️"],
+    95: ["Thunderstorm", "⛈️"],
+    96: ["Thunderstorm w/ hail", "⛈️"],
+    99: ["Severe thunderstorm", "⛈️"],
+  };
+
+  function weatherInfo(code) {
+    return WEATHER_CODES[code] || ["Unknown", "❔"];
+  }
+
+  // ---------- date/time helpers (all local-time, no UTC shifting) ----------
+
+  function todayStr() {
+    return formatDate(new Date());
+  }
+
+  function formatDate(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function parseLocalDate(dateStr) {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function maxForecastDateStr() {
+    const d = new Date();
+    d.setDate(d.getDate() + MAX_FORECAST_DAYS - 1);
+    return formatDate(d);
+  }
+
+  function classifyDate(dateStr) {
+    const today = todayStr();
+    const maxDate = maxForecastDateStr();
+    if (dateStr < today) return "past";
+    if (dateStr > maxDate) return "out-of-range";
+    return "forecastable";
+  }
+
+  function formatDisplayDate(dateStr) {
+    const d = parseLocalDate(dateStr);
+    const weekday = d.toLocaleDateString(undefined, { weekday: "short" });
+    const rest = d.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+    return { weekday, rest };
+  }
+
+  function formatHourIndex(hourIndex) {
+    const suffix = hourIndex >= 12 ? "PM" : "AM";
+    let h12 = hourIndex % 12;
+    if (h12 === 0) h12 = 12;
+    return `${h12}${suffix}`;
+  }
+
+  function timeToMinutes(t) {
+    if (!t) return null;
+    const [h, m] = t.split(":").map(Number);
+    return h * 60 + m;
+  }
+
+  function timeToMinutesOrDefault(t) {
+    const m = timeToMinutes(t);
+    return m === null ? DEFAULT_WAYPOINT_MINUTES : m;
+  }
+
+  function formatTimeLabel(t) {
+    if (!t) return null;
+    const mins = timeToMinutes(t);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const suffix = h >= 12 ? "PM" : "AM";
+    let h12 = h % 12;
+    if (h12 === 0) h12 = 12;
+    return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+  }
+
+  function parseFlexibleDate(str) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    // dd/mm/yyyy
+    const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (m) {
+      const [, dd, mm, yyyy] = m;
+      const day = Number(dd);
+      const month = Number(mm);
+      if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+      return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+    }
+    return null;
+  }
+
+  function parseFlexibleTime(str) {
+    if (!str) return null;
+    const s = str.trim();
+    if (!s) return null;
+    let m = s.match(/^(\d{1,2}):(\d{2})$/);
+    if (m) {
+      const h = Number(m[1]);
+      const mm = Number(m[2]);
+      if (h >= 0 && h <= 23 && mm >= 0 && mm <= 59) {
+        return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+      }
+      return null;
+    }
+    m = s.match(/^(\d{1,2}):(\d{2})\s*([AaPp][Mm])$/);
+    if (m) {
+      let h = Number(m[1]) % 12;
+      const mm = Number(m[2]);
+      if (/pm/i.test(m[3])) h += 12;
+      return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    }
+    return null;
+  }
+
+  // ---------- state ----------
+
+  /**
+   * itinerary: Array<Day>
+   * Day: { id, date, waypoints: Array<Waypoint>, status }
+   * Waypoint: { id, time: 'HH:MM'|null, location, geo, forecast, status, error }
+   */
+  let itinerary = [];
+  let viewMode = "simple"; // 'simple' | 'detailed'
+  let itineraryCollapsed = false;
+  const collapsedDays = new Set(); // day ids collapsed by the user
+  const geocodeCache = new Map(); // location(lowercased) -> geo result
+  const forecastCache = new Map(); // `${lat},${lon},${date}` -> forecast data
+
+  // ---------- persistence ----------
+
+  function loadItinerary() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(hydrateDay) : [];
+    } catch (err) {
+      console.error("Failed to load itinerary from storage", err);
+      return [];
+    }
+  }
+
+  function hydrateDay(d) {
+    return {
+      id: d.id,
+      date: d.date,
+      status: "idle",
+      waypoints: (d.waypoints || []).map((w) => ({
+        id: w.id,
+        time: w.time || null,
+        location: w.location,
+        geo: w.geo || null,
+        forecast: null,
+        status: "idle",
+        error: "",
+      })),
+    };
+  }
+
+  function serializeDay(d) {
+    return {
+      id: d.id,
+      date: d.date,
+      waypoints: d.waypoints.map((w) => ({
+        id: w.id,
+        time: w.time || null,
+        location: w.location,
+        geo: w.geo || null,
+      })),
+    };
+  }
+
+  function persistItinerary() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(itinerary.map(serializeDay)));
+  }
+
+  function newId() {
+    return (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
+  }
+
+  // ---------- API calls ----------
+
+  // Open-Meteo's geocoder only matches bare place names — it can't handle
+  // postal codes or street addresses mixed into the query. Build a list of
+  // progressively-simplified candidate queries to retry against.
+  // Open-Meteo's place index doesn't recognize common country abbreviations
+  // (e.g. "UK" fails outright, and worse, matching it bare can silently hit
+  // an unrelated village literally named "Uk" in Russia) — expand the ones
+  // people actually type.
+  const COUNTRY_ALIASES = {
+    uk: "United Kingdom",
+    "u.k.": "United Kingdom",
+    usa: "United States",
+    "u.s.a.": "United States",
+    us: "United States",
+    "u.s.": "United States",
+    uae: "United Arab Emirates",
+  };
+
+  function buildGeocodeCandidates(raw) {
+    const candidates = [];
+    const push = (q) => {
+      const t = (q || "").trim();
+      if (t && !candidates.includes(t)) candidates.push(t);
+    };
+
+    push(raw);
+
+    const rawParts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    const cleaned = [];
+    for (const part of rawParts) {
+      const postalCity = part.match(/^\d{4,6}\s+(.+)$/); // e.g. "14800 Tourgeville"
+      if (postalCity) {
+        cleaned.push(postalCity[1].trim());
+        continue;
+      }
+      if (/^\d+\s+\S/.test(part)) continue; // street address, e.g. "13 Chemin de l'Orgueil"
+      if (/^\d+$/.test(part)) continue; // bare postal code, e.g. "01000"
+      const alias = COUNTRY_ALIASES[part.toLowerCase()];
+      cleaned.push(alias || part);
+    }
+
+    if (cleaned.length) {
+      push(cleaned.join(", "));
+      const country = cleaned.length > 1 ? cleaned[cleaned.length - 1] : null;
+      const cityCandidates = country ? cleaned.slice(0, -1) : cleaned.slice();
+      // try candidates closest to the end first (full addresses tend to have
+      // the real place name right before the postal code/country), with and
+      // without the country suffix — bare place names resolve more often
+      // than expected, and a wrong country string should never mask that.
+      for (let i = cityCandidates.length - 1; i >= 0; i--) {
+        if (country) push(`${cityCandidates[i]}, ${country}`);
+        push(cityCandidates[i]);
+      }
+    }
+
+    return candidates;
+  }
+
+  async function geocodeQuery(query) {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
+      query
+    )}&count=1&language=en&format=json`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("Geocoding request failed");
+    const data = await res.json();
+    if (!data.results || !data.results.length) return null;
+    const r = data.results[0];
+    return {
+      lat: r.latitude,
+      lon: r.longitude,
+      resolvedName: [r.name, r.admin1, r.country].filter(Boolean).join(", "),
+      timezone: r.timezone,
+    };
+  }
+
+  async function geocodeLocation(locationName) {
+    const key = locationName.trim().toLowerCase();
+    if (geocodeCache.has(key)) return geocodeCache.get(key);
+
+    const candidates = buildGeocodeCandidates(locationName);
+    for (const candidate of candidates) {
+      const result = await geocodeQuery(candidate);
+      if (result) {
+        geocodeCache.set(key, result);
+        return result;
+      }
+    }
+    throw new Error(`Location "${locationName}" not found`);
+  }
+
+  async function fetchForecast(geo, dateStr) {
+    const cacheKey = `${geo.lat},${geo.lon},${dateStr}`;
+    if (forecastCache.has(cacheKey)) return forecastCache.get(cacheKey);
+
+    const params = new URLSearchParams({
+      latitude: geo.lat,
+      longitude: geo.lon,
+      start_date: dateStr,
+      end_date: dateStr,
+      daily:
+        "weathercode,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,windspeed_10m_max",
+      hourly: "temperature_2m,precipitation_probability,weathercode,windspeed_10m",
+      timezone: geo.timezone || "auto",
+    });
+    const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("Forecast request failed");
+    const data = await res.json();
+    forecastCache.set(cacheKey, data);
+    return data;
+  }
+
+  async function resolveWaypoint(waypoint, dateStr) {
+    waypoint.status = "loading";
+    try {
+      if (!waypoint.geo) {
+        waypoint.geo = await geocodeLocation(waypoint.location);
+        persistItinerary();
+      }
+      waypoint.forecast = await fetchForecast(waypoint.geo, dateStr);
+      waypoint.status = "ready";
+    } catch (err) {
+      console.error(err);
+      waypoint.status = "error";
+      waypoint.error = err.message || "Failed to load forecast";
+    }
+  }
+
+  async function resolveDay(day) {
+    const cls = classifyDate(day.date);
+    if (cls === "past") {
+      day.status = "past";
+      return;
+    }
+    if (cls === "out-of-range") {
+      day.status = "out-of-range";
+      return;
+    }
+    day.status = "loading";
+    renderItinerary();
+
+    const pendingWaypoints = day.waypoints.filter((w) => w.status === "idle" || w.status === "loading");
+    await Promise.allSettled(pendingWaypoints.map((w) => resolveWaypoint(w, day.date)));
+
+    const readyCount = day.waypoints.filter((w) => w.status === "ready").length;
+    if (readyCount === day.waypoints.length) day.status = "ready";
+    else if (readyCount === 0) day.status = "error";
+    else day.status = "partial";
+
+    renderItinerary();
+  }
+
+  function resolveAllPending() {
+    itinerary.forEach((day) => {
+      if (day.status === "idle") {
+        const cls = classifyDate(day.date);
+        if (cls === "past") day.status = "past";
+        else if (cls === "out-of-range") day.status = "out-of-range";
+      }
+    });
+    renderItinerary();
+
+    const pendingDays = itinerary.filter(
+      (d) => classifyDate(d.date) === "forecastable" && d.waypoints.some((w) => w.status === "idle")
+    );
+    if (pendingDays.length) {
+      updateStatusBanner(`Fetching forecasts for ${pendingDays.length} day(s)…`);
+      Promise.allSettled(pendingDays.map(resolveDay)).then(() => {
+        hideStatusBanner();
+      });
+    }
+  }
+
+  // ---------- CSV import ----------
+
+  function parseCSV(text) {
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+
+    const rows = lines.map((line) => splitCsvLine(line));
+
+    const stops = [];
+    for (const row of rows) {
+      if (row.length < 2) continue;
+      let rawDate, rawTime, location;
+      if (row.length >= 3) {
+        [rawDate, rawTime, location] = row;
+      } else {
+        [rawDate, location] = row;
+        rawTime = "";
+      }
+      const parsedDate = parseFlexibleDate(rawDate.trim());
+      if (!parsedDate) continue; // likely a header row or bad row, skip
+      const loc = (location || "").trim();
+      if (!loc) continue;
+      const parsedTime = parseFlexibleTime((rawTime || "").trim());
+      stops.push({ date: parsedDate, time: parsedTime, location: loc });
+    }
+    return stops;
+  }
+
+  function splitCsvLine(line) {
+    const result = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '"') {
+        inQuotes = !inQuotes;
+      } else if (c === "," && !inQuotes) {
+        result.push(cur);
+        cur = "";
+      } else {
+        cur += c;
+      }
+    }
+    result.push(cur);
+    return result;
+  }
+
+  // ---------- rendering ----------
+
+  const listEl = document.getElementById("itinerary-list");
+  const emptyStateEl = document.getElementById("empty-state");
+  const statusBannerEl = document.getElementById("status-banner");
+  const itineraryBodyEl = document.getElementById("itinerary-body");
+  const itineraryCollapseBtn = document.getElementById("itinerary-collapse-btn");
+  const mainEl = document.querySelector("main");
+  const addEntryCardEl = document.getElementById("add-entry-card");
+  const itineraryCardEl = document.getElementById("itinerary-card");
+
+  function updateStatusBanner(msg) {
+    statusBannerEl.textContent = msg;
+    statusBannerEl.hidden = false;
+  }
+  function hideStatusBanner() {
+    statusBannerEl.hidden = true;
+  }
+
+  function sortedItinerary() {
+    return [...itinerary].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  }
+
+  function sortedWaypoints(day) {
+    return [...day.waypoints].sort(
+      (a, b) => timeToMinutesOrDefault(a.time) - timeToMinutesOrDefault(b.time)
+    );
+  }
+
+  function updateAddCardPosition() {
+    if (itinerary.length > 0) {
+      mainEl.appendChild(addEntryCardEl);
+    } else {
+      mainEl.insertBefore(addEntryCardEl, itineraryCardEl);
+    }
+  }
+
+  function renderItinerary() {
+    updateAddCardPosition();
+
+    itineraryBodyEl.hidden = itineraryCollapsed;
+    itineraryCollapseBtn.setAttribute("aria-expanded", String(!itineraryCollapsed));
+    itineraryCollapseBtn.querySelector(".chevron").textContent = itineraryCollapsed ? "▸" : "▾";
+
+    const sorted = sortedItinerary();
+    emptyStateEl.hidden = sorted.length > 0;
+    listEl.querySelectorAll(".entry-card").forEach((n) => n.remove());
+
+    for (const day of sorted) {
+      listEl.appendChild(renderDayCard(day));
+    }
+  }
+
+  function renderDayCard(day) {
+    const card = document.createElement("div");
+    card.className = "entry-card";
+    card.dataset.dayId = day.id;
+    if (day.status === "past") card.classList.add("is-past");
+    if (day.status === "out-of-range") card.classList.add("is-out-of-range");
+    const isCollapsed = collapsedDays.has(day.id);
+    if (isCollapsed) card.classList.add("is-collapsed");
+
+    const { weekday, rest } = formatDisplayDate(day.date);
+    const waypoints = sortedWaypoints(day);
+
+    const top = document.createElement("div");
+    top.className = "entry-top";
+    top.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      toggleDayCollapsed(day.id);
+    });
+
+    const chevron = document.createElement("span");
+    chevron.className = "chevron day-chevron";
+    chevron.textContent = isCollapsed ? "▸" : "▾";
+    top.appendChild(chevron);
+
+    const meta = document.createElement("div");
+    meta.className = "entry-meta";
+    meta.innerHTML = `
+      <div class="entry-date">${rest} <span class="weekday">${weekday}</span></div>
+      <div class="entry-route">${renderRouteLabel(waypoints)}</div>
+      ${renderTag(day)}
+    `;
+
+    const actions = document.createElement("div");
+    actions.className = "entry-actions";
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "btn btn-secondary btn-small";
+    removeBtn.textContent = "Remove day";
+    removeBtn.addEventListener("click", () => removeDay(day.id));
+    actions.appendChild(removeBtn);
+
+    top.appendChild(meta);
+    top.appendChild(actions);
+    card.appendChild(top);
+
+    const waypointsEl = document.createElement("div");
+    waypointsEl.className = "waypoint-chips";
+    waypoints.forEach((w) => waypointsEl.appendChild(renderWaypointChip(day, w)));
+    card.appendChild(waypointsEl);
+
+    const forecastEl = document.createElement("div");
+    forecastEl.className = "entry-forecast";
+    forecastEl.appendChild(renderForecastBody(day, waypoints));
+    card.appendChild(forecastEl);
+
+    return card;
+  }
+
+  function toggleDayCollapsed(dayId) {
+    if (collapsedDays.has(dayId)) collapsedDays.delete(dayId);
+    else collapsedDays.add(dayId);
+    renderItinerary();
+  }
+
+  function scrollToClosestDay() {
+    if (!itinerary.length) return;
+    const today = todayStr();
+    let closest = itinerary[0];
+    let bestDiff = Infinity;
+    for (const day of itinerary) {
+      const diff = Math.abs(parseLocalDate(day.date) - parseLocalDate(today));
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        closest = day;
+      }
+    }
+    requestAnimationFrame(() => {
+      const el = listEl.querySelector(`[data-day-id="${closest.id}"]`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }
+
+  function renderRouteLabel(waypoints) {
+    return waypoints
+      .map((w) => escapeHtml(w.geo ? w.geo.resolvedName : w.location))
+      .join(" &rarr; ");
+  }
+
+  function renderWaypointChip(day, w) {
+    const chip = document.createElement("span");
+    chip.className = "waypoint-chip";
+    const timeLabel = formatTimeLabel(w.time);
+    chip.innerHTML = `${timeLabel ? `<b>${timeLabel}</b> · ` : ""}${escapeHtml(
+      w.geo ? w.geo.resolvedName : w.location
+    )}`;
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "chip-remove";
+    removeBtn.setAttribute("aria-label", "Remove stop");
+    removeBtn.textContent = "✕";
+    removeBtn.addEventListener("click", () => removeWaypoint(day.id, w.id));
+    chip.appendChild(removeBtn);
+    return chip;
+  }
+
+  function renderTag(day) {
+    switch (day.status) {
+      case "past":
+        return `<span class="entry-tag past">Past date — no forecast needed</span>`;
+      case "out-of-range":
+        return `<span class="entry-tag out-of-range">Too far out — forecast not yet available</span>`;
+      case "loading":
+        return `<span class="entry-tag loading">Loading forecast…</span>`;
+      case "error":
+        return `<span class="entry-tag error">Could not load forecast for this day</span>`;
+      case "partial": {
+        const total = day.waypoints.length;
+        const ready = day.waypoints.filter((w) => w.status === "ready").length;
+        return `<span class="entry-tag out-of-range">Partial — ${ready} of ${total} stops loaded</span>`;
+      }
+      default:
+        return "";
+    }
+  }
+
+  function renderForecastBody(day, waypoints) {
+    const wrap = document.createElement("div");
+
+    if (day.status === "past") {
+      wrap.innerHTML = `<p class="placeholder-msg">This date has already passed.</p>`;
+      return wrap;
+    }
+    if (day.status === "out-of-range") {
+      wrap.innerHTML = `<p class="placeholder-msg">Forecasts are only available up to ${MAX_FORECAST_DAYS} days ahead. Check back closer to the date.</p>`;
+      return wrap;
+    }
+    if (day.status === "idle" || day.status === "loading") {
+      wrap.innerHTML = `<p class="placeholder-msg">Fetching forecast…</p>`;
+      return wrap;
+    }
+
+    const readyWaypoints = waypoints.filter((w) => w.status === "ready" && w.forecast);
+    const erroredWaypoints = waypoints.filter((w) => w.status === "error");
+
+    if (!readyWaypoints.length) {
+      wrap.innerHTML = `<p class="placeholder-msg">Could not load a forecast for this day: ${escapeHtml(
+        erroredWaypoints.map((w) => w.error).join("; ") || "unknown error"
+      )}</p>`;
+      return wrap;
+    }
+
+    if (viewMode === "detailed") {
+      wrap.appendChild(renderDetailedForecast(readyWaypoints));
+    } else {
+      wrap.appendChild(renderSimpleForecast(readyWaypoints));
+    }
+
+    if (erroredWaypoints.length) {
+      const p = document.createElement("p");
+      p.className = "placeholder-msg";
+      p.textContent = `Skipped: ${erroredWaypoints.map((w) => `${w.location} (${w.error})`).join("; ")}`;
+      wrap.appendChild(p);
+    }
+
+    return wrap;
+  }
+
+  function nearestHourValue(w, hourIndex) {
+    const h = w.forecast.hourly;
+    const idx = Math.min(hourIndex, h.time.length - 1);
+    return {
+      time: h.time[idx],
+      temp: h.temperature_2m[idx],
+      precip: h.precipitation_probability ? h.precipitation_probability[idx] : null,
+      wind: h.windspeed_10m ? h.windspeed_10m[idx] : null,
+      code: h.weathercode[idx],
+    };
+  }
+
+  function renderSimpleForecast(readyWaypoints) {
+    const wrap = document.createElement("div");
+
+    if (readyWaypoints.length === 1) {
+      const w = readyWaypoints[0];
+      const daily = w.forecast.daily;
+      const [desc, icon] = weatherInfo(daily.weathercode[0]);
+      const hi = Math.round(daily.temperature_2m_max[0]);
+      const lo = Math.round(daily.temperature_2m_min[0]);
+      const precipProb = daily.precipitation_probability_max ? daily.precipitation_probability_max[0] : null;
+      const precipSum = daily.precipitation_sum ? daily.precipitation_sum[0] : null;
+      const wind = daily.windspeed_10m_max ? Math.round(daily.windspeed_10m_max[0]) : null;
+
+      wrap.innerHTML = `
+        <div class="forecast-simple">
+          <div class="forecast-icon">${icon}</div>
+          <div>
+            <div class="forecast-temps">${hi}° <span class="lo">/ ${lo}°</span></div>
+            <div class="forecast-desc">${escapeHtml(desc)}</div>
+          </div>
+          <div class="forecast-stats">
+            ${precipProb !== null ? `<span>🌧️ ${precipProb}% chance</span>` : ""}
+            ${precipSum !== null ? `<span>💧 ${precipSum}mm</span>` : ""}
+            ${wind !== null ? `<span>💨 ${wind} km/h</span>` : ""}
+          </div>
+        </div>
+      `;
+      return wrap;
+    }
+
+    // multi-stop day: one mini card per waypoint, at its own local time, in route order
+    const route = document.createElement("div");
+    route.className = "route-forecast";
+    readyWaypoints.forEach((w, i) => {
+      const minutes = timeToMinutesOrDefault(w.time);
+      const hourIndex = Math.floor(minutes / 60);
+      const { temp, precip, wind, code } = nearestHourValue(w, hourIndex);
+      const [desc, icon] = weatherInfo(code);
+      const timeLabel = formatTimeLabel(w.time) || "Midday (no time set)";
+      const stop = document.createElement("div");
+      stop.className = "route-stop";
+      stop.innerHTML = `
+        <div class="route-stop-time">${timeLabel}</div>
+        <div class="route-stop-place">${escapeHtml(w.geo ? w.geo.resolvedName : w.location)}</div>
+        <div class="route-stop-icon">${icon}</div>
+        <div class="route-stop-temp">${Math.round(temp)}°</div>
+        <div class="route-stop-desc">${escapeHtml(desc)}${precip !== null ? ` · 🌧️ ${precip}%` : ""}${
+        wind !== null ? ` · 💨 ${Math.round(wind)} km/h` : ""
+      }</div>
+      `;
+      route.appendChild(stop);
+      if (i < readyWaypoints.length - 1) {
+        const arrow = document.createElement("div");
+        arrow.className = "route-arrow";
+        arrow.textContent = "→";
+        route.appendChild(arrow);
+      }
+    });
+    wrap.appendChild(route);
+    return wrap;
+  }
+
+  function buildCompositeHourly(readyWaypoints) {
+    if (readyWaypoints.length === 1) {
+      const w = readyWaypoints[0];
+      const h = w.forecast.hourly;
+      return h.time.map((t, i) => ({
+        hourIndex: i,
+        time: t,
+        temp: h.temperature_2m[i],
+        precip: h.precipitation_probability ? h.precipitation_probability[i] : null,
+        wind: h.windspeed_10m ? h.windspeed_10m[i] : null,
+        code: h.weathercode[i],
+        waypoint: w,
+      }));
+    }
+
+    const withMinutes = readyWaypoints.map((w) => ({ w, minutes: timeToMinutesOrDefault(w.time) }));
+    const rows = [];
+    for (let hourIndex = 0; hourIndex < 24; hourIndex++) {
+      const hourMinutes = hourIndex * 60;
+      let best = withMinutes[0];
+      let bestDiff = Infinity;
+      for (const entry of withMinutes) {
+        const diff = Math.abs(hourMinutes - entry.minutes);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = entry;
+        }
+      }
+      const val = nearestHourValue(best.w, hourIndex);
+      rows.push({ hourIndex, ...val, waypoint: best.w });
+    }
+    return rows;
+  }
+
+  function renderDetailedForecast(readyWaypoints) {
+    const wrap = document.createElement("div");
+    wrap.appendChild(renderSimpleForecast(readyWaypoints));
+
+    const rows = buildCompositeHourly(readyWaypoints);
+    const showLocationCol = readyWaypoints.length > 1;
+
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "forecast-hourly-table-wrap";
+    const rowsHtml = rows
+      .map((r) => {
+        const [, icon] = weatherInfo(r.code);
+        const temp = Math.round(r.temp);
+        const precip = r.precip !== null && r.precip !== undefined ? `${r.precip}%` : "–";
+        const wind = r.wind !== null && r.wind !== undefined ? `${Math.round(r.wind)} km/h` : "–";
+        const locCell = showLocationCol
+          ? `<td>${escapeHtml((r.waypoint.geo ? r.waypoint.geo.resolvedName : r.waypoint.location).split(",")[0])}</td>`
+          : "";
+        return `<tr><td>${formatHourIndex(r.hourIndex)}</td>${locCell}<td>${icon} ${temp}°</td><td>${precip}</td><td>${wind}</td></tr>`;
+      })
+      .join("");
+
+    tableWrap.innerHTML = `
+      <table class="forecast-hourly-table">
+        <thead><tr><th>Time</th>${showLocationCol ? "<th>Location</th>" : ""}<th>Temp</th><th>Precip</th><th>Wind</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+    wrap.appendChild(tableWrap);
+    return wrap;
+  }
+
+  function escapeHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = str == null ? "" : String(str);
+    return div.innerHTML;
+  }
+
+  // ---------- mutation actions ----------
+
+  function addStop(date, time, location) {
+    let day = itinerary.find((d) => d.date === date);
+    const waypoint = {
+      id: newId(),
+      time: time || null,
+      location,
+      geo: null,
+      forecast: null,
+      status: "idle",
+      error: "",
+    };
+    if (day) {
+      day.waypoints.push(waypoint);
+      day.status = "idle";
+    } else {
+      day = { id: newId(), date, status: "idle", waypoints: [waypoint] };
+      itinerary.push(day);
+    }
+    persistItinerary();
+    resolveAllPending();
+  }
+
+  function addStops(stops) {
+    for (const { date, time, location } of stops) {
+      let day = itinerary.find((d) => d.date === date);
+      const waypoint = {
+        id: newId(),
+        time: time || null,
+        location,
+        geo: null,
+        forecast: null,
+        status: "idle",
+        error: "",
+      };
+      if (day) {
+        day.waypoints.push(waypoint);
+        day.status = "idle";
+      } else {
+        day = { id: newId(), date, status: "idle", waypoints: [waypoint] };
+        itinerary.push(day);
+      }
+    }
+    persistItinerary();
+    resolveAllPending();
+  }
+
+  function removeWaypoint(dayId, waypointId) {
+    const day = itinerary.find((d) => d.id === dayId);
+    if (!day) return;
+    day.waypoints = day.waypoints.filter((w) => w.id !== waypointId);
+    if (day.waypoints.length === 0) {
+      itinerary = itinerary.filter((d) => d.id !== dayId);
+    }
+    persistItinerary();
+    renderItinerary();
+  }
+
+  function removeDay(dayId) {
+    itinerary = itinerary.filter((d) => d.id !== dayId);
+    persistItinerary();
+    renderItinerary();
+  }
+
+  function clearAllData() {
+    itinerary = [];
+    geocodeCache.clear();
+    forecastCache.clear();
+    collapsedDays.clear();
+    localStorage.removeItem(STORAGE_KEY);
+    renderItinerary();
+    hideStatusBanner();
+  }
+
+  // ---------- wiring ----------
+
+  function init() {
+    itinerary = loadItinerary();
+
+    const form = document.getElementById("entry-form");
+    const dateInput = document.getElementById("entry-date");
+    const timeInput = document.getElementById("entry-time");
+    const locationInput = document.getElementById("entry-location");
+    dateInput.min = todayStr();
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const date = dateInput.value;
+      const time = timeInput.value || null;
+      const location = locationInput.value.trim();
+      if (!date || !location) return;
+      addStop(date, time, location);
+      form.reset();
+      dateInput.min = todayStr();
+      locationInput.focus();
+    });
+
+    const csvFileInput = document.getElementById("csv-file");
+    const csvFeedback = document.getElementById("csv-feedback");
+    csvFileInput.addEventListener("change", async () => {
+      const file = csvFileInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = parseCSV(text);
+        if (!parsed.length) {
+          csvFeedback.textContent = "No valid rows found. Expected format: date,time,location";
+          csvFeedback.className = "feedback error";
+          return;
+        }
+        const dayCount = new Set(parsed.map((p) => p.date)).size;
+        addStops(parsed);
+        csvFeedback.textContent = `Imported ${parsed.length} stop(s) across ${dayCount} day(s) from CSV.`;
+        csvFeedback.className = "feedback success";
+      } catch (err) {
+        console.error(err);
+        csvFeedback.textContent = "Failed to read CSV file.";
+        csvFeedback.className = "feedback error";
+      } finally {
+        csvFileInput.value = "";
+      }
+    });
+
+    document.getElementById("clear-data-btn").addEventListener("click", () => {
+      if (itinerary.length === 0) return;
+      const ok = confirm("Clear all saved itinerary data? This cannot be undone.");
+      if (ok) clearAllData();
+    });
+
+    document.querySelectorAll(".toggle-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        viewMode = btn.dataset.view;
+        document.querySelectorAll(".toggle-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderItinerary();
+      });
+    });
+
+    itineraryCollapseBtn.addEventListener("click", () => {
+      itineraryCollapsed = !itineraryCollapsed;
+      renderItinerary();
+    });
+
+    resolveAllPending();
+    scrollToClosestDay();
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();
