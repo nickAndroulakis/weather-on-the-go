@@ -6,18 +6,21 @@ A weather forecast app for multi-stop trips. Build an itinerary — one or more 
 
 ## What it does
 
-- Add stops by hand (date, optional time, location) or bulk-import a CSV with `date,time,location` columns.
-- Add more than one stop on the same date to model a travel day — the forecast blends between locations by time, so a morning departure and an evening arrival each get their own conditions.
-- No GPS or location permission required — every forecast is driven entirely by the locations you type in or import.
-- Your itinerary is saved to the browser automatically (`localStorage`); nothing is sent to a server. Past days are skipped, and dates beyond the forecast horizon show as "not yet available" until they come into range.
-- Switch between a simple daily view and an hourly breakdown, collapse days or the whole itinerary, and clear everything with one button.
-- Light and dark themes, with your choice remembered.
+- Add stops by date, optional time and location. Location suggestions as you type let you pick the right "Paris" or "Córdoba". You can also bulk-import a CSV with `date,time,location` columns (a template is downloadable; skipped rows are listed with the reason).
+- A stop means "I'll be here from this time until my next stop". The forecast switches at each arrival time, and your last stop of a day carries over into the next day until that day's first stop (for consecutive dates). A stop without a time counts from the start of the day. Add in-between stops if you want more detail along a drive. The hourly chart marks where each stop takes over.
+- Every day shows its weather at a glance (icon, high/low, rain chance), even when collapsed. Expanded days add an hourly chart with rain-chance bars, a "now" marker, and an hourly table.
+- Edit or remove any stop from **Manage stops**, with undo.
+- **Share a trip as a link.** The itinerary is encoded in the URL itself, so nothing is uploaded. Opening a link lets you replace your trip or merge it in.
+- No GPS or location permission required: every forecast comes from the locations you type in or import.
+- Your itinerary and the latest forecasts are saved in the browser (`localStorage`), so the app still shows your last forecast offline. It can be installed to your home screen as a PWA. Past days are grouped away, and days beyond the 16-day forecast range show when their forecast will become available.
+- °C/°F units, light/dark/system themes, keyboard and screen-reader friendly.
 
 ## Tech stack
 
 - **No framework, no build step.** Plain HTML, CSS, and vanilla JavaScript, served as static files.
 - **[Open-Meteo](https://open-meteo.com/)** for geocoding (place name → coordinates) and weather forecasts — free, no API key or account required.
-- **`localStorage`** for all persistence; there is no backend or database.
+- **`localStorage`** for all persistence; there is no backend or database. Share links carry the trip in the URL hash.
+- A small **service worker** (`sw.js`) caches the app shell for offline use.
 - **Deployed on [Vercel](https://vercel.com/)** as a static site, auto-deployed from this repository.
 
 ## Running locally

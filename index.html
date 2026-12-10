@@ -2,9 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Weather on the Go</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20640%20512%22%3E%3Cpath%20fill%3D%22%233b82f6%22%20d%3D%22M294.2%201.2c5.1%202.1%208.7%206.7%209.6%2012.1l10.4%2062.4c-23.3%2010.8-42.9%2028.4-56%2050.3c-14.6-9-31.8-14.1-50.2-14.1c-53%200-96%2043-96%2096c0%2035.5%2019.3%2066.6%2048%2083.2c.8%2031.8%2013.2%2060.7%2033.1%2082.7l-56%2039.2c-4.5%203.2-10.3%203.8-15.4%201.6s-8.7-6.7-9.6-12.1L98.1%20317.9%2013.4%20303.8c-5.4-.9-10-4.5-12.1-9.6s-1.5-10.9%201.6-15.4L52.5%20208%202.9%20137.2c-3.2-4.5-3.8-10.3-1.6-15.4s6.7-8.7%2012.1-9.6L98.1%2098.1l14.1-84.7c.9-5.4%204.5-10%209.6-12.1s10.9-1.5%2015.4%201.6L208%2052.5%20278.8%202.9c4.5-3.2%2010.3-3.8%2015.4-1.6zM208%20144c13.8%200%2026.7%204.4%2037.1%2011.9c-1.2%204.1-2.2%208.3-3%2012.6c-37.9%2014.6-67.2%2046.6-77.8%2086.4C151.8%20243.1%20144%20226.5%20144%20208c0-35.3%2028.7-64%2064-64zm69.4%20276c11%207.4%2014%2022.3%206.7%2033.3l-32%2048c-7.4%2011-22.3%2014-33.3%206.7s-14-22.3-6.7-33.3l32-48c7.4-11%2022.3-14%2033.3-6.7zm96%200c11%207.4%2014%2022.3%206.7%2033.3l-32%2048c-7.4%2011-22.3%2014-33.3%206.7s-14-22.3-6.7-33.3l32-48c7.4-11%2022.3-14%2033.3-6.7zm96%200c11%207.4%2014%2022.3%206.7%2033.3l-32%2048c-7.4%2011-22.3%2014-33.3%206.7s-14-22.3-6.7-33.3l32-48c7.4-11%2022.3-14%2033.3-6.7zm96%200c11%207.4%2014%2022.3%206.7%2033.3l-32%2048c-7.4%2011-22.3%2014-33.3%206.7s-14-22.3-6.7-33.3l32-48c7.4-11%2022.3-14%2033.3-6.7zm74.5-116.1c0%2044.2-35.8%2080-80%2080l-271.9%200c-53%200-96-43-96-96c0-47.6%2034.6-87%2080-94.6l0-1.3c0-53%2043-96%2096-96c34.9%200%2065.4%2018.6%2082.2%2046.4c13-9.1%2028.8-14.4%2045.8-14.4c44.2%200%2080%2035.8%2080%2080c0%205.9-.6%2011.7-1.9%2017.2c37.4%206.7%2065.8%2039.4%2065.8%2078.7z%22%2F%3E%3C%2Fsvg%3E" />
+  <meta name="description" content="Plan a multi-stop trip and get the weather forecast for every stop." />
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#f3f6fc" media="(prefers-color-scheme: light)" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
   <link rel="stylesheet" href="style.css" />
   <link
     rel="stylesheet"
@@ -17,7 +22,9 @@
     (function () {
       try {
         var stored = localStorage.getItem("weather-on-the-go-theme");
-        var theme = stored || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        var theme = stored === "light" || stored === "dark"
+          ? stored
+          : (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
         document.documentElement.setAttribute("data-theme", theme);
       } catch (e) {}
     })();
@@ -26,108 +33,180 @@
 <body>
   <div class="app">
     <header class="app-header">
-      <div class="header-actions">
-        <button type="button" id="edit-itinerary-btn" class="corner-icon-btn" aria-label="Edit itinerary"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>
-        <button type="button" id="clear-data-btn" class="corner-icon-btn" aria-label="Clear all data"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
-        <button type="button" id="theme-toggle-btn" class="corner-icon-btn" aria-label="Switch to light theme"><i class="fa-solid fa-moon" aria-hidden="true"></i></button>
-        <button type="button" id="hamburger-btn" class="corner-icon-btn hamburger-btn" aria-label="Menu" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
-      </div>
-      <div id="mobile-menu" class="mobile-menu" hidden>
-        <button type="button" id="mobile-edit-btn" class="mobile-menu-item"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Edit itinerary</button>
-        <button type="button" id="mobile-theme-btn" class="mobile-menu-item"><i class="fa-solid fa-circle-half-stroke" aria-hidden="true"></i> Toggle theme</button>
-        <button type="button" id="mobile-clear-btn" class="mobile-menu-item"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear all data</button>
+      <div class="brand">
+        <h1><i class="fa-solid fa-cloud-sun-rain" aria-hidden="true"></i> Weather on the Go</h1>
+        <p class="subtitle">Plan your itinerary, get the forecast for every stop.</p>
       </div>
 
-      <h1><i class="fa-solid fa-cloud-sun-rain" aria-hidden="true"></i> Weather on the Go</h1>
-      <p class="subtitle">Plan your itinerary, get the forecast for every stop.</p>
+      <div class="header-actions">
+        <div class="menu-wrap">
+          <button type="button" id="menu-btn" class="corner-icon-btn" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu">
+            <i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i>
+          </button>
+          <div id="app-menu" class="menu" role="menu" aria-label="Menu" hidden>
+            <button type="button" class="menu-item" role="menuitem" data-action="manage" data-needs-trip><i class="fa-solid fa-list-check" aria-hidden="true"></i> Manage stops</button>
+            <button type="button" class="menu-item" role="menuitem" data-action="share" data-needs-trip><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Share trip</button>
+            <button type="button" class="menu-item" role="menuitem" data-action="refresh" data-needs-trip><i class="fa-solid fa-rotate" aria-hidden="true"></i> Refresh forecasts</button>
+            <div class="menu-sep" role="separator"></div>
+            <div role="group" aria-labelledby="menu-theme-label">
+              <div class="menu-label" id="menu-theme-label">Theme</div>
+              <button type="button" class="menu-item" role="menuitemradio" aria-checked="false" data-theme-choice="system"><i class="fa-solid fa-check menu-check" aria-hidden="true"></i> Match system</button>
+              <button type="button" class="menu-item" role="menuitemradio" aria-checked="false" data-theme-choice="light"><i class="fa-solid fa-check menu-check" aria-hidden="true"></i> Light</button>
+              <button type="button" class="menu-item" role="menuitemradio" aria-checked="false" data-theme-choice="dark"><i class="fa-solid fa-check menu-check" aria-hidden="true"></i> Dark</button>
+            </div>
+            <div class="menu-sep" role="separator"></div>
+            <div role="group" aria-labelledby="menu-units-label">
+              <div class="menu-label" id="menu-units-label">Units</div>
+              <button type="button" class="menu-item" role="menuitemradio" aria-checked="false" data-units-choice="metric"><i class="fa-solid fa-check menu-check" aria-hidden="true"></i> °C · km/h · mm</button>
+              <button type="button" class="menu-item" role="menuitemradio" aria-checked="false" data-units-choice="imperial"><i class="fa-solid fa-check menu-check" aria-hidden="true"></i> °F · mph · in</button>
+            </div>
+            <div class="menu-sep" role="separator"></div>
+            <button type="button" class="menu-item menu-item-danger" role="menuitem" data-action="clear" data-needs-trip><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear all data</button>
+          </div>
+        </div>
+      </div>
     </header>
 
-    <main>
-      <section class="card" id="welcome-card">
-        <h2>Hey there, traveler!</h2>
-        <p>Weather-on-the-Go builds a weather forecast for a multi-day trip, stop by stop — no GPS needed, just tell it where you'll be and when.</p>
-        <ol class="tutorial-steps">
-          <li>Tap the <strong><i class="fa-solid fa-plus" aria-hidden="true"></i></strong> button in the bottom-right corner to start building your itinerary.</li>
-          <li>Add more than one stop on the same date to build a travel day — the forecast blends between locations by time.</li>
-          <li>If you prefer it, import from a CSV file with the columns <code>date,time,location</code>.</li>
-          <li>Your itinerary is saved in this browser automatically.</li>
-        </ol>
+    <main id="main" tabindex="-1">
+      <section class="card welcome-card" id="welcome-card" aria-labelledby="welcome-title">
+        <h2 id="welcome-title">Hey there, traveler!</h2>
+        <p>Weather on the Go builds a forecast for a multi-day trip, stop by stop. No GPS needed: tell it where you'll be and when.</p>
+        <div class="welcome-actions">
+          <button type="button" id="welcome-add-btn" class="btn btn-primary"><i class="fa-solid fa-plus" aria-hidden="true"></i> Add your first stop</button>
+          <button type="button" id="welcome-import-btn" class="btn btn-secondary"><i class="fa-solid fa-file-csv" aria-hidden="true"></i> Import CSV</button>
+          <button type="button" id="welcome-sample-btn" class="btn btn-secondary"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Try a sample trip</button>
+        </div>
+        <ul class="welcome-points">
+          <li><i class="fa-solid fa-route" aria-hidden="true"></i> Each stop is where you'll be from that time on, until your next stop, even overnight. The forecast follows you from place to place.</li>
+          <li><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Share your trip as a link to open it on your phone or send it to a travel buddy.</li>
+          <li><i class="fa-solid fa-lock" aria-hidden="true"></i> Your itinerary stays in this browser. Nothing is uploaded.</li>
+        </ul>
       </section>
 
       <div id="itinerary-section" hidden>
-        <div id="status-banner" class="status-banner" hidden></div>
+        <div class="trip-toolbar" role="region" aria-labelledby="trip-title">
+          <div class="trip-summary">
+            <h2 id="trip-title" class="trip-title">Your trip</h2>
+            <span id="trip-meta" class="trip-meta"></span>
+          </div>
+          <div class="trip-actions">
+            <button type="button" id="share-btn" class="btn btn-secondary" aria-label="Share trip" title="Share trip"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i><span class="btn-label" aria-hidden="true">Share</span></button>
+            <button type="button" id="add-stop-btn" class="btn btn-primary" aria-haspopup="dialog"><i class="fa-solid fa-plus" aria-hidden="true"></i> Add stop</button>
+          </div>
+        </div>
+        <details id="past-group" class="past-group" hidden>
+          <summary><i class="fa-solid fa-chevron-right chevron" aria-hidden="true"></i> <span id="past-group-label">Past days</span></summary>
+          <div id="past-list" class="itinerary-list"></div>
+        </details>
         <div id="itinerary-list" class="itinerary-list"></div>
       </div>
     </main>
 
     <footer class="app-footer">
-      <p>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>. No API key, no account, no GPS required — forecasts are based only on the locations you enter.</p>
+      <p>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>. No API key, no account, no GPS required: forecasts are based only on the locations you enter.</p>
       <p>Made after critical thought by Nick Androulakis. Code on <a href="https://github.com/nickAndroulakis/weather-on-the-go" target="_blank" rel="noopener" aria-label="View source on GitHub" class="github-link"><i class="fa-brands fa-github" aria-hidden="true"></i></a>.</p>
     </footer>
   </div>
 
-  <button type="button" id="add-stop-fab" class="fab" aria-label="Add a stop" aria-haspopup="dialog"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
 
-  <div id="add-stop-modal-overlay" class="modal-overlay" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="add-stop-modal-title">
-      <div class="modal-header">
-        <h2 id="add-stop-modal-title">Add a stop to your itinerary</h2>
-        <button type="button" id="add-stop-modal-close" class="modal-close" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      </div>
-      <p class="hint">Adding more than one stop on the same date turns it into a multi-location travel day — the forecast will blend between them by time.</p>
-      <form id="entry-form" class="entry-form">
-        <div class="field">
-          <label for="entry-date">Date</label>
-          <input type="date" id="entry-date" required />
-        </div>
-        <div class="field">
-          <label for="entry-time">Time <span class="optional">(optional)</span></label>
-          <input type="time" id="entry-time" />
-        </div>
-        <div class="field field-grow">
-          <label for="entry-location">Location</label>
-          <input type="text" id="entry-location" placeholder="e.g. Paris, France" required />
-        </div>
-        <button type="submit" class="btn btn-primary">Add stop</button>
-      </form>
-
-      <div class="divider"><span>or import a CSV</span></div>
-
-      <div class="csv-import">
-        <label for="csv-file" class="btn btn-secondary file-label">
-          <i class="fa-solid fa-file-csv" aria-hidden="true"></i> Choose CSV file
-          <input type="file" id="csv-file" accept=".csv,text/csv" hidden />
-        </label>
-        <span class="hint">Format: <code>date,time,location</code> per row (header row optional). Dates as DD/MM/YYYY (e.g. 29/08/2026), time as HH:MM (24h) — leave time blank for a single-stop day. Multiple rows with the same date become one multi-stop day.</span>
-      </div>
-      <div id="csv-feedback" class="feedback"></div>
+  <!-- Add stop -->
+  <dialog id="add-stop-dialog" class="modal" aria-labelledby="add-stop-title">
+    <div class="modal-header">
+      <h2 id="add-stop-title">Add a stop</h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
-  </div>
-
-  <div id="clear-data-modal-overlay" class="modal-overlay" hidden>
-    <div class="modal modal-small" role="dialog" aria-modal="true" aria-labelledby="clear-data-modal-title">
-      <div class="modal-header">
-        <h2 id="clear-data-modal-title">Clear all data?</h2>
-        <button type="button" id="clear-data-modal-close" class="modal-close" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    <p class="hint">A stop is where you'll be from its time until your next stop, carrying over into the next day. Leave the time empty to be there from the start of the day.</p>
+    <form id="entry-form" class="entry-form" novalidate>
+      <div class="field">
+        <label for="entry-date">Date</label>
+        <input type="date" id="entry-date" required />
       </div>
-      <p>This removes every stop in your itinerary from this browser. This can't be undone.</p>
-      <div class="modal-actions">
-        <button type="button" id="clear-data-cancel-btn" class="btn btn-secondary">Cancel</button>
-        <button type="button" id="clear-data-confirm-btn" class="btn btn-danger-solid"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear all data</button>
+      <div class="field">
+        <label for="entry-time">Time <span class="optional">(optional)</span></label>
+        <input type="time" id="entry-time" />
       </div>
+      <div class="field field-grow combobox">
+        <label for="entry-location">Location</label>
+        <input type="text" id="entry-location" placeholder="Search for a place, e.g. Paris" aria-describedby="entry-location-hint" required />
+        <span id="entry-location-hint" class="visually-hidden">Choose a place from the suggestions.</span>
+      </div>
+      <button type="submit" class="btn btn-primary">Add stop</button>
+    </form>
+    <p id="entry-feedback" class="feedback" role="status" aria-live="polite"></p>
+    <div id="date-stops" class="date-stops" hidden>
+      <div class="date-stops-title" id="date-stops-title"></div>
+      <ol id="date-stops-list" class="date-stops-list"></ol>
     </div>
-  </div>
 
-  <div id="edit-modal-overlay" class="modal-overlay" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
-      <div class="modal-header">
-        <h2 id="edit-modal-title">Edit itinerary</h2>
-        <button type="button" id="edit-modal-close" class="modal-close" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      </div>
-      <p class="hint">Remove individual stops from your trip.</p>
-      <div id="edit-steps-list" class="edit-steps-list"></div>
+    <div class="divider"><span>or import a CSV</span></div>
+
+    <div class="csv-import">
+      <label for="csv-file" class="btn btn-secondary file-label">
+        <i class="fa-solid fa-file-csv" aria-hidden="true"></i> Choose CSV file
+      </label>
+      <input type="file" id="csv-file" class="visually-hidden" accept=".csv,text/csv" />
+      <a id="csv-template-link" class="text-link" download="weather-on-the-go-template.csv" href="#"><i class="fa-solid fa-download" aria-hidden="true"></i> Download a template</a>
     </div>
-  </div>
+    <p class="hint">One stop per row: <code>date,time,location</code>. Time is optional.</p>
+    <div id="csv-feedback" class="feedback" role="status" aria-live="polite"></div>
+  </dialog>
+
+  <!-- Manage stops -->
+  <dialog id="manage-dialog" class="modal" aria-labelledby="manage-title">
+    <div class="modal-header">
+      <h2 id="manage-title">Manage stops</h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <p class="hint">Change the date, time or place of a stop, or remove it.</p>
+    <div id="manage-list" class="manage-list"></div>
+  </dialog>
+
+  <!-- Share -->
+  <dialog id="share-dialog" class="modal" aria-labelledby="share-title">
+    <div class="modal-header">
+      <h2 id="share-title">Share your trip</h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <p class="hint">The whole itinerary is stored inside this link, so nothing is uploaded. Anyone with the link can see your stops and dates. If you change the trip later, share a new link.</p>
+    <div class="share-row">
+      <label for="share-url" class="visually-hidden">Share link</label>
+      <input type="text" id="share-url" readonly />
+      <button type="button" id="share-copy-btn" class="btn btn-primary"><i class="fa-solid fa-copy" aria-hidden="true"></i> Copy</button>
+    </div>
+    <div class="modal-actions">
+      <button type="button" id="share-native-btn" class="btn btn-secondary" hidden><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i> Share via…</button>
+    </div>
+  </dialog>
+
+  <!-- Incoming shared trip -->
+  <dialog id="shared-trip-dialog" class="modal modal-small" aria-labelledby="shared-trip-title">
+    <div class="modal-header">
+      <h2 id="shared-trip-title">Open shared trip?</h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <p id="shared-trip-summary"></p>
+    <p class="hint">You already have a trip in this browser.</p>
+    <div class="modal-actions modal-actions-wrap">
+      <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+      <button type="button" id="shared-merge-btn" class="btn btn-secondary">Add to my trip</button>
+      <button type="button" id="shared-replace-btn" class="btn btn-primary">Replace my trip</button>
+    </div>
+  </dialog>
+
+  <!-- Clear all -->
+  <dialog id="clear-dialog" class="modal modal-small" aria-labelledby="clear-title">
+    <div class="modal-header">
+      <h2 id="clear-title">Clear all data?</h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <p>This removes every stop in your itinerary from this browser.</p>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+      <button type="button" id="clear-confirm-btn" class="btn btn-danger-solid"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear all data</button>
+    </div>
+  </dialog>
 
   <script src="app.js"></script>
 </body>

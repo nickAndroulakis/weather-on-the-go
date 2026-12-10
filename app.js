@@ -2,50 +2,99 @@
   "use strict";
 
   const STORAGE_KEY = "weather-on-the-go-itinerary-v2";
+  const FORECAST_STORE_KEY = "weather-on-the-go-forecasts-v1";
+  const THEME_KEY = "weather-on-the-go-theme";
+  const UNITS_KEY = "weather-on-the-go-units";
   const MAX_FORECAST_DAYS = 16; // Open-Meteo supports forecast_days 0-16 (today + 15)
-  const DEFAULT_WAYPOINT_MINUTES = 12 * 60; // noon, used when a stop has no time set
+  // A stop with no time means "I'm here from the start of the day".
+  const DEFAULT_WAYPOINT_MINUTES = 0;
+  const STALE_AFTER_MS = 60 * 60 * 1000; // refetch forecasts older than an hour
+  const RAIN_LIKELY_PCT = 50;
 
-  // icon names are Font Awesome Free solid icon classes (without the "fa-" prefix)
+  // [description, Font Awesome solid icon (no "fa-" prefix), colour tone]
   const WEATHER_CODES = {
-    0: ["Clear sky", "sun"],
-    1: ["Mainly clear", "cloud-sun"],
-    2: ["Partly cloudy", "cloud-sun"],
-    3: ["Overcast", "cloud"],
-    45: ["Fog", "smog"],
-    48: ["Rime fog", "smog"],
-    51: ["Light drizzle", "cloud-sun-rain"],
-    53: ["Moderate drizzle", "cloud-sun-rain"],
-    55: ["Dense drizzle", "cloud-sun-rain"],
-    56: ["Light freezing drizzle", "cloud-rain"],
-    57: ["Dense freezing drizzle", "cloud-rain"],
-    61: ["Slight rain", "cloud-rain"],
-    63: ["Moderate rain", "cloud-rain"],
-    65: ["Heavy rain", "cloud-rain"],
-    66: ["Light freezing rain", "cloud-rain"],
-    67: ["Heavy freezing rain", "cloud-rain"],
-    71: ["Slight snow", "snowflake"],
-    73: ["Moderate snow", "snowflake"],
-    75: ["Heavy snow", "snowflake"],
-    77: ["Snow grains", "snowflake"],
-    80: ["Slight rain showers", "cloud-sun-rain"],
-    81: ["Moderate rain showers", "cloud-sun-rain"],
-    82: ["Violent rain showers", "cloud-bolt"],
-    85: ["Slight snow showers", "snowflake"],
-    86: ["Heavy snow showers", "snowflake"],
-    95: ["Thunderstorm", "cloud-bolt"],
-    96: ["Thunderstorm w/ hail", "cloud-bolt"],
-    99: ["Severe thunderstorm", "cloud-bolt"],
+    0: ["Clear sky", "sun", "sun"],
+    1: ["Mainly clear", "cloud-sun", "sun"],
+    2: ["Partly cloudy", "cloud-sun", "cloud"],
+    3: ["Overcast", "cloud", "cloud"],
+    45: ["Fog", "smog", "fog"],
+    48: ["Rime fog", "smog", "fog"],
+    51: ["Light drizzle", "cloud-sun-rain", "rain"],
+    53: ["Moderate drizzle", "cloud-sun-rain", "rain"],
+    55: ["Dense drizzle", "cloud-sun-rain", "rain"],
+    56: ["Light freezing drizzle", "cloud-rain", "snow"],
+    57: ["Dense freezing drizzle", "cloud-rain", "snow"],
+    61: ["Slight rain", "cloud-rain", "rain"],
+    63: ["Moderate rain", "cloud-rain", "rain"],
+    65: ["Heavy rain", "cloud-showers-heavy", "rain"],
+    66: ["Light freezing rain", "cloud-rain", "snow"],
+    67: ["Heavy freezing rain", "cloud-showers-heavy", "snow"],
+    71: ["Slight snow", "snowflake", "snow"],
+    73: ["Moderate snow", "snowflake", "snow"],
+    75: ["Heavy snow", "snowflake", "snow"],
+    77: ["Snow grains", "snowflake", "snow"],
+    80: ["Slight rain showers", "cloud-sun-rain", "rain"],
+    81: ["Moderate rain showers", "cloud-sun-rain", "rain"],
+    82: ["Violent rain showers", "cloud-showers-heavy", "storm"],
+    85: ["Slight snow showers", "snowflake", "snow"],
+    86: ["Heavy snow showers", "snowflake", "snow"],
+    95: ["Thunderstorm", "cloud-bolt", "storm"],
+    96: ["Thunderstorm with hail", "cloud-bolt", "storm"],
+    99: ["Severe thunderstorm", "cloud-bolt", "storm"],
   };
 
   function weatherInfo(code) {
-    return WEATHER_CODES[code] || ["Unknown", "circle-question"];
+    const [desc, icon, tone] = WEATHER_CODES[code] || ["Unknown", "circle-question", "cloud"];
+    return { desc, icon, tone };
   }
 
   function iconHtml(name, extraClass) {
     return `<i class="fa-solid fa-${name}${extraClass ? ` ${extraClass}` : ""}" aria-hidden="true"></i>`;
   }
 
+  function weatherIconHtml(code, extraClass) {
+    const { icon, tone } = weatherInfo(code);
+    return iconHtml(icon, `wx wx-${tone}${extraClass ? ` ${extraClass}` : ""}`);
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ---------- units ----------
+
+  function defaultUnits() {
+    const lang = (navigator.language || "").toLowerCase();
+    return /^en-(us|lr)$|^my\b/.test(lang) ? "imperial" : "metric";
+  }
+
+  let units = (() => {
+    const stored = safeGet(UNITS_KEY);
+    return stored === "metric" || stored === "imperial" ? stored : defaultUnits();
+  })();
+
+  const toDisplayTemp = (c) => (units === "imperial" ? (c * 9) / 5 + 32 : c);
+  const fmtTemp = (c) => `${Math.round(toDisplayTemp(c))}°`;
+  const tempUnit = () => (units === "imperial" ? "F" : "C");
+  const fmtWind = (kmh) => (units === "imperial" ? `${Math.round(kmh * 0.621371)} mph` : `${Math.round(kmh)} km/h`);
+  const fmtPrecip = (mm) =>
+    units === "imperial" ? `${(mm / 25.4).toFixed(2)} in` : `${Math.round(mm * 10) / 10} mm`;
+
   // ---------- date/time helpers (all local-time, no UTC shifting) ----------
+
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const uses12h = (() => {
+    const opts = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
+    if (opts.hourCycle) return opts.hourCycle === "h11" || opts.hourCycle === "h12";
+    return Boolean(opts.hour12);
+  })();
 
   function todayStr() {
     return formatDate(new Date());
@@ -63,36 +112,43 @@
     return new Date(y, m - 1, d);
   }
 
-  function maxForecastDateStr() {
-    const d = new Date();
-    d.setDate(d.getDate() + MAX_FORECAST_DAYS - 1);
+  function addDays(dateStr, n) {
+    const d = parseLocalDate(dateStr);
+    d.setDate(d.getDate() + n);
     return formatDate(d);
   }
 
+  function daysBetween(a, b) {
+    return Math.round((parseLocalDate(b) - parseLocalDate(a)) / 86400000);
+  }
+
+  function maxForecastDateStr() {
+    return addDays(todayStr(), MAX_FORECAST_DAYS - 1);
+  }
+
   function classifyDate(dateStr) {
-    const today = todayStr();
-    const maxDate = maxForecastDateStr();
-    if (dateStr < today) return "past";
-    if (dateStr > maxDate) return "out-of-range";
+    if (dateStr < todayStr()) return "past";
+    if (dateStr > maxForecastDateStr()) return "out-of-range";
     return "forecastable";
   }
 
-  function formatDisplayDate(dateStr) {
-    const d = parseLocalDate(dateStr);
-    const weekday = d.toLocaleDateString(undefined, { weekday: "short" });
-    const rest = d.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
-    return { weekday, rest };
+  function relativeDayLabel(dateStr) {
+    const diff = daysBetween(todayStr(), dateStr);
+    if (diff === 0) return "Today";
+    if (diff === 1) return "Tomorrow";
+    if (diff === -1) return "Yesterday";
+    return null;
   }
 
-  function formatHourIndex(hourIndex) {
-    const suffix = hourIndex >= 12 ? "PM" : "AM";
-    let h12 = hourIndex % 12;
-    if (h12 === 0) h12 = 12;
-    return `${h12}${suffix}`;
+  function formatDisplayDate(dateStr, opts = {}) {
+    const d = parseLocalDate(dateStr);
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return d.toLocaleDateString(undefined, {
+      weekday: opts.weekday === false ? undefined : "short",
+      month: "short",
+      day: "numeric",
+      year: sameYear ? undefined : "numeric",
+    });
   }
 
   function timeToMinutes(t) {
@@ -106,71 +162,118 @@
     return m === null ? DEFAULT_WAYPOINT_MINUTES : m;
   }
 
+  function minutesToTime(mins) {
+    return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+  }
+
+  function formatMinutes(mins) {
+    return timeFmt.format(new Date(2000, 0, 1, Math.floor(mins / 60), mins % 60));
+  }
+
   function formatTimeLabel(t) {
-    if (!t) return null;
-    const mins = timeToMinutes(t);
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    const suffix = h >= 12 ? "PM" : "AM";
-    let h12 = h % 12;
-    if (h12 === 0) h12 = 12;
-    return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+    const m = timeToMinutes(t);
+    return m === null ? null : formatMinutes(m);
+  }
+
+  function formatHourShort(h) {
+    if (uses12h) return `${h % 12 || 12}${h >= 12 ? "pm" : "am"}`;
+    return `${String(h).padStart(2, "0")}:00`;
+  }
+
+  function formatRelativeTime(ts) {
+    const mins = Math.round((Date.now() - ts) / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins} min ago`;
+    const hours = Math.round(mins / 60);
+    if (hours < 24) return `${hours} h ago`;
+    const days = Math.round(hours / 24);
+    return `${days} day${days === 1 ? "" : "s"} ago`;
+  }
+
+  function isValidDateStr(s) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    const d = parseLocalDate(s);
+    return formatDate(d) === s;
   }
 
   function parseFlexibleDate(str) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-    // dd/mm/yyyy
-    const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    const s = str.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return isValidDateStr(s) ? s : null;
+    // dd/mm/yyyy, dd.mm.yyyy or dd-mm-yyyy
+    const m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
     if (m) {
       const [, dd, mm, yyyy] = m;
-      const day = Number(dd);
-      const month = Number(mm);
-      if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-      return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+      const iso = `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+      return isValidDateStr(iso) ? iso : null;
     }
     return null;
   }
 
   function parseFlexibleTime(str) {
-    if (!str) return null;
-    const s = str.trim();
+    const s = (str || "").trim();
     if (!s) return null;
     let m = s.match(/^(\d{1,2}):(\d{2})$/);
     if (m) {
       const h = Number(m[1]);
       const mm = Number(m[2]);
-      if (h >= 0 && h <= 23 && mm >= 0 && mm <= 59) {
-        return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-      }
-      return null;
+      if (h <= 23 && mm <= 59) return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+      return undefined;
     }
-    m = s.match(/^(\d{1,2}):(\d{2})\s*([AaPp][Mm])$/);
+    m = s.match(/^(\d{1,2})(?::(\d{2}))?\s*([AaPp])\.?[Mm]\.?$/);
     if (m) {
-      let h = Number(m[1]) % 12;
-      const mm = Number(m[2]);
-      if (/pm/i.test(m[3])) h += 12;
+      const hRaw = Number(m[1]);
+      const mm = Number(m[2] || 0);
+      if (hRaw < 1 || hRaw > 12 || mm > 59) return undefined;
+      let h = hRaw % 12;
+      if (/p/i.test(m[3])) h += 12;
       return `${String(h).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
     }
-    return null;
+    return undefined; // present but unparseable
+  }
+
+  // ---------- storage ----------
+
+  function safeGet(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeSet(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (err) {
+      console.warn("Could not write to localStorage", err);
+    }
+  }
+
+  function safeRemove(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
   }
 
   // ---------- state ----------
 
   /**
    * itinerary: Array<Day>
-   * Day: { id, date, waypoints: Array<Waypoint>, status }
-   * Waypoint: { id, time: 'HH:MM'|null, location, geo, forecast, status, error }
+   * Day: { id, date, waypoints: Array<Waypoint> }
+   * Waypoint: { id, time: 'HH:MM'|null, location, geo, forecast, fetchedAt, offline,
+   *             status: 'idle'|'loading'|'ready'|'error', error, errorKind: 'not-found'|'network' }
    */
   let itinerary = [];
-  const collapsedDays = new Set(); // day ids collapsed by the user
-  const geocodeCache = new Map(); // location(lowercased) -> geo result
-  const forecastCache = new Map(); // `${lat},${lon},${date}` -> forecast data
-
-  // ---------- persistence ----------
+  const collapsedDays = new Set();
+  const openHourlyTables = new Set();
+  const geocodeCache = new Map(); // query(lowercased) -> Promise<geo>
+  let forecastStore = loadForecastStore(); // key -> { data, fetchedAt }
 
   function loadItinerary() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = safeGet(STORAGE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed.map(hydrateDay) : [];
@@ -180,20 +283,26 @@
     }
   }
 
+  function hydrateWaypoint(w) {
+    return {
+      id: w.id || newId(),
+      time: w.time || null,
+      location: w.location,
+      geo: w.geo || null,
+      forecast: null,
+      fetchedAt: null,
+      offline: false,
+      status: "idle",
+      error: "",
+      errorKind: null,
+    };
+  }
+
   function hydrateDay(d) {
     return {
-      id: d.id,
+      id: d.id || newId(),
       date: d.date,
-      status: "idle",
-      waypoints: (d.waypoints || []).map((w) => ({
-        id: w.id,
-        time: w.time || null,
-        location: w.location,
-        geo: w.geo || null,
-        forecast: null,
-        status: "idle",
-        error: "",
-      })),
+      waypoints: (d.waypoints || []).map(hydrateWaypoint),
     };
   }
 
@@ -210,22 +319,51 @@
     };
   }
 
+  function snapshotItinerary() {
+    return JSON.stringify(itinerary.map(serializeDay));
+  }
+
   function persistItinerary() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(itinerary.map(serializeDay)));
+    safeSet(STORAGE_KEY, snapshotItinerary());
   }
 
   function newId() {
     return (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
   }
 
+  function loadForecastStore() {
+    try {
+      const parsed = JSON.parse(safeGet(FORECAST_STORE_KEY) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function forecastKey(geo, dateStr) {
+    return `${geo.lat.toFixed(3)},${geo.lon.toFixed(3)},${dateStr}`;
+  }
+
+  function saveForecastStore() {
+    // drop entries for past dates or that no stop references any more
+    const wanted = new Set();
+    for (const day of itinerary) {
+      for (const w of day.waypoints) if (w.geo) wanted.add(forecastKey(w.geo, day.date));
+      if (day.carry && day.carry.geo) wanted.add(forecastKey(day.carry.geo, day.date));
+    }
+    const today = todayStr();
+    for (const key of Object.keys(forecastStore)) {
+      const date = key.split(",")[2];
+      if (date < today || !wanted.has(key)) delete forecastStore[key];
+    }
+    safeSet(FORECAST_STORE_KEY, JSON.stringify(forecastStore));
+  }
+
   // ---------- API calls ----------
 
-  // Open-Meteo's geocoder only matches bare place names — it can't handle
-  // postal codes or street addresses mixed into the query. Build a list of
-  // progressively-simplified candidate queries to retry against.
   // Open-Meteo's place index doesn't recognize common country abbreviations
   // (e.g. "UK" fails outright, and worse, matching it bare can silently hit
-  // an unrelated village literally named "Uk" in Russia) — expand the ones
+  // an unrelated village literally named "Uk" in Russia), so expand the ones
   // people actually type.
   const COUNTRY_ALIASES = {
     uk: "United Kingdom",
@@ -237,55 +375,48 @@
     uae: "United Arab Emirates",
   };
 
-  function buildGeocodeCandidates(raw) {
-    const candidates = [];
-    const push = (q) => {
-      const t = (q || "").trim();
-      if (t && !candidates.includes(t)) candidates.push(t);
-    };
+  const US_STATES = {
+    al: "Alabama", ak: "Alaska", az: "Arizona", ar: "Arkansas", ca: "California", co: "Colorado",
+    ct: "Connecticut", de: "Delaware", fl: "Florida", ga: "Georgia", hi: "Hawaii", id: "Idaho",
+    il: "Illinois", in: "Indiana", ia: "Iowa", ks: "Kansas", ky: "Kentucky", la: "Louisiana",
+    me: "Maine", md: "Maryland", ma: "Massachusetts", mi: "Michigan", mn: "Minnesota",
+    ms: "Mississippi", mo: "Missouri", mt: "Montana", ne: "Nebraska", nv: "Nevada",
+    nh: "New Hampshire", nj: "New Jersey", nm: "New Mexico", ny: "New York", nc: "North Carolina",
+    nd: "North Dakota", oh: "Ohio", ok: "Oklahoma", or: "Oregon", pa: "Pennsylvania",
+    ri: "Rhode Island", sc: "South Carolina", sd: "South Dakota", tn: "Tennessee", tx: "Texas",
+    ut: "Utah", vt: "Vermont", va: "Virginia", wa: "Washington", wv: "West Virginia",
+    wi: "Wisconsin", wy: "Wyoming",
+  };
 
-    push(raw);
+  function normalize(s) {
+    return (s || "")
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .toLowerCase()
+      .trim();
+  }
 
-    const rawParts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  // Splits free text like "13 Rue X, 14800 Deauville, France" into a bare
+  // place name plus qualifiers (region/country) we can use to pick between
+  // same-named places.
+  function cleanLocationParts(raw) {
+    const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
     const cleaned = [];
-    for (const part of rawParts) {
-      const postalCity = part.match(/^\d{4,6}\s+(.+)$/); // e.g. "14800 Tourgeville"
+    for (const part of parts) {
+      const postalCity = part.match(/^\d{4,6}\s+(.+)$/); // "14800 Deauville"
       if (postalCity) {
         cleaned.push(postalCity[1].trim());
         continue;
       }
-      if (/^\d+\s+\S/.test(part)) continue; // street address, e.g. "13 Chemin de l'Orgueil"
-      if (/^\d+$/.test(part)) continue; // bare postal code, e.g. "01000"
-      const alias = COUNTRY_ALIASES[part.toLowerCase()];
-      cleaned.push(alias || part);
+      if (/^\d+\s+\S/.test(part)) continue; // street address
+      if (/^\d+$/.test(part)) continue; // bare postal code
+      const lower = part.toLowerCase();
+      cleaned.push(COUNTRY_ALIASES[lower] || (cleaned.length && US_STATES[lower]) || part);
     }
-
-    if (cleaned.length) {
-      push(cleaned.join(", "));
-      const country = cleaned.length > 1 ? cleaned[cleaned.length - 1] : null;
-      const cityCandidates = country ? cleaned.slice(0, -1) : cleaned.slice();
-      // try candidates closest to the end first (full addresses tend to have
-      // the real place name right before the postal code/country), with and
-      // without the country suffix — bare place names resolve more often
-      // than expected, and a wrong country string should never mask that.
-      for (let i = cityCandidates.length - 1; i >= 0; i--) {
-        if (country) push(`${cityCandidates[i]}, ${country}`);
-        push(cityCandidates[i]);
-      }
-    }
-
-    return candidates;
+    return cleaned;
   }
 
-  async function geocodeQuery(query) {
-    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
-      query
-    )}&count=1&language=en&format=json`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error("Geocoding request failed");
-    const data = await res.json();
-    if (!data.results || !data.results.length) return null;
-    const r = data.results[0];
+  function toGeo(r) {
     return {
       lat: r.latitude,
       lon: r.longitude,
@@ -294,25 +425,87 @@
     };
   }
 
-  async function geocodeLocation(locationName) {
-    const key = locationName.trim().toLowerCase();
-    if (geocodeCache.has(key)) return geocodeCache.get(key);
-
-    const candidates = buildGeocodeCandidates(locationName);
-    for (const candidate of candidates) {
-      const result = await geocodeQuery(candidate);
-      if (result) {
-        geocodeCache.set(key, result);
-        return result;
-      }
-    }
-    throw new Error(`Location "${locationName}" not found`);
+  async function searchPlacesRaw(name, count = 10) {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
+      name
+    )}&count=${count}&language=en&format=json`;
+    const res = await fetch(url);
+    if (!res.ok) throw Object.assign(new Error("Place search failed"), { kind: "network" });
+    const data = await res.json();
+    return data.results || [];
   }
 
-  async function fetchForecast(geo, dateStr) {
-    const cacheKey = `${geo.lat},${geo.lon},${dateStr}`;
-    if (forecastCache.has(cacheKey)) return forecastCache.get(cacheKey);
+  function matchesQualifiers(r, qualifiers) {
+    const hay = [r.country, r.country_code, r.admin1, r.admin2, r.admin3].map(normalize);
+    return qualifiers.every((q) => {
+      const nq = normalize(q);
+      return hay.some((h) => h && (h === nq || h.startsWith(nq)));
+    });
+  }
 
+  // Suggestions for the location autocomplete.
+  async function searchPlaces(query) {
+    const parts = cleanLocationParts(query);
+    if (!parts.length) return [];
+    const [name, ...qualifiers] = parts;
+    if (name.length < 2) return [];
+    const results = await searchPlacesRaw(name, qualifiers.length ? 20 : 8);
+    const filtered = qualifiers.length ? results.filter((r) => matchesQualifiers(r, qualifiers)) : results;
+    const seen = new Set();
+    return filtered
+      .map(toGeo)
+      .filter((g) => (seen.has(g.resolvedName) ? false : seen.add(g.resolvedName)))
+      .slice(0, 6);
+  }
+
+  // Best-effort geocoding for stops that weren't picked from suggestions
+  // (CSV imports, older saved trips). Tries the place names from last to first
+  // and prefers a result whose region/country matches the rest of the text.
+  async function geocodeUncached(raw) {
+    const parts = cleanLocationParts(raw);
+    if (!parts.length) throw Object.assign(new Error(`Couldn't find "${raw}"`), { kind: "not-found" });
+
+    const nameCandidates = [];
+    for (let i = parts.length - 1; i >= 0; i--) nameCandidates.push(i);
+    // a single-part query or the first part is usually the place itself
+    nameCandidates.sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : 0));
+
+    for (const idx of nameCandidates) {
+      const name = parts[idx];
+      const qualifiers = parts.slice(idx + 1);
+      const results = await searchPlacesRaw(name, qualifiers.length ? 20 : 1);
+      if (!results.length) continue;
+      if (qualifiers.length) {
+        const match = results.find((r) => matchesQualifiers(r, qualifiers));
+        if (match) return toGeo(match);
+        // a wrong country string should never mask a real place name
+        const loose = results.find((r) => matchesQualifiers(r, qualifiers.slice(-1)));
+        if (loose) return toGeo(loose);
+        continue;
+      }
+      return toGeo(results[0]);
+    }
+    // last resort: first part with qualifiers ignored
+    const results = await searchPlacesRaw(parts[0], 1);
+    if (results.length) return toGeo(results[0]);
+    throw Object.assign(new Error(`Couldn't find "${raw}"`), { kind: "not-found" });
+  }
+
+  function geocodeLocation(locationName) {
+    const key = locationName.trim().toLowerCase();
+    if (!geocodeCache.has(key)) {
+      const p = geocodeUncached(locationName);
+      geocodeCache.set(key, p);
+      p.catch(() => geocodeCache.delete(key));
+    }
+    return geocodeCache.get(key);
+  }
+
+  const inflightForecasts = new Map();
+
+  function fetchForecast(geo, dateStr) {
+    const key = forecastKey(geo, dateStr);
+    if (inflightForecasts.has(key)) return inflightForecasts.get(key);
     const params = new URLSearchParams({
       latitude: geo.lat,
       longitude: geo.lon,
@@ -323,103 +516,164 @@
       hourly: "temperature_2m,precipitation_probability,weathercode,windspeed_10m",
       timezone: geo.timezone || "auto",
     });
-    const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error("Forecast request failed");
-    const data = await res.json();
-    forecastCache.set(cacheKey, data);
-    return data;
+    const p = fetch(`https://api.open-meteo.com/v1/forecast?${params.toString()}`)
+      .then((res) => {
+        if (!res.ok) throw Object.assign(new Error("Forecast request failed"), { kind: "network" });
+        return res.json();
+      })
+      .finally(() => inflightForecasts.delete(key));
+    inflightForecasts.set(key, p);
+    return p;
   }
 
-  async function resolveWaypoint(waypoint, dateStr) {
-    waypoint.status = "loading";
+  async function resolveWaypoint(day, w, { force = false } = {}) {
+    w.status = "loading";
+    w.error = "";
+    w.errorKind = null;
     try {
-      if (!waypoint.geo) {
-        waypoint.geo = await geocodeLocation(waypoint.location);
+      if (!w.geo) {
+        w.geo = await geocodeLocation(w.location);
         persistItinerary();
       }
-      waypoint.forecast = await fetchForecast(waypoint.geo, dateStr);
-      waypoint.status = "ready";
+      const key = forecastKey(w.geo, day.date);
+      const cached = forecastStore[key];
+      if (cached && !w.forecast) {
+        w.forecast = cached.data;
+        w.fetchedAt = cached.fetchedAt;
+        renderDay(day);
+      }
+      const isStale = !cached || Date.now() - cached.fetchedAt > STALE_AFTER_MS;
+      if (force || isStale) {
+        try {
+          const data = await fetchForecast(w.geo, day.date);
+          const fetchedAt = Date.now();
+          forecastStore[key] = { data, fetchedAt };
+          saveForecastStore();
+          w.forecast = data;
+          w.fetchedAt = fetchedAt;
+          w.offline = false;
+        } catch (err) {
+          if (!w.forecast) throw err;
+          w.offline = true; // keep showing the saved forecast
+        }
+      }
+      w.status = "ready";
     } catch (err) {
       console.error(err);
-      waypoint.status = "error";
-      waypoint.error = err.message || "Failed to load forecast";
+      w.status = "error";
+      w.errorKind = err.kind || (err instanceof TypeError ? "network" : "not-found");
+      w.error =
+        w.errorKind === "network" ? "Couldn't reach the weather service." : err.message || "Failed to load";
     }
+    renderDay(day);
   }
 
-  async function resolveDay(day) {
-    const cls = classifyDate(day.date);
-    if (cls === "past") {
-      day.status = "past";
-      return;
-    }
-    if (cls === "out-of-range") {
-      day.status = "out-of-range";
-      return;
-    }
-    day.status = "loading";
-    renderItinerary();
+  // ---------- carry-over between consecutive days ----------
+  //
+  // A stop means "I'm here from this time until my next recorded stop", and
+  // that holds overnight: the last stop of a day is where you are at the start
+  // of the following day, until that day's first stop. Only consecutive dates
+  // carry over (a gap means we don't know where you were). The carried stop is
+  // derived, never saved, shared or listed in Manage stops.
 
-    const pendingWaypoints = day.waypoints.filter((w) => w.status === "idle" || w.status === "loading");
-    await Promise.allSettled(pendingWaypoints.map((w) => resolveWaypoint(w, day.date)));
-
-    const readyCount = day.waypoints.filter((w) => w.status === "ready").length;
-    if (readyCount === day.waypoints.length) day.status = "ready";
-    else if (readyCount === 0) day.status = "error";
-    else day.status = "partial";
-
-    renderItinerary();
+  function previousDayLastStop(day) {
+    const prev = itinerary.find((d) => d.date === addDays(day.date, -1));
+    if (!prev || !prev.waypoints.length) return null;
+    const ws = sortedWaypoints(prev);
+    return ws[ws.length - 1];
   }
 
-  function resolveAllPending() {
-    itinerary.forEach((day) => {
-      if (day.status === "idle") {
-        const cls = classifyDate(day.date);
-        if (cls === "past") day.status = "past";
-        else if (cls === "out-of-range") day.status = "out-of-range";
+  function syncCarry(day) {
+    const own = sortedWaypoints(day);
+    const source = previousDayLastStop(day);
+    const firstArrival = own.length ? timeToMinutesOrDefault(own[0].time) : 0;
+    // a first stop arriving before 1:00 owns the 00:00 hour, leaving nothing to carry
+    if (!source || firstArrival < 60) {
+      day.carry = null;
+      return;
+    }
+    const sourceKey = `${source.id}|${source.location}`;
+    if (day.carry && day.carry.sourceKey === sourceKey) return;
+    day.carry = {
+      ...hydrateWaypoint({ time: "00:00", location: source.location, geo: source.geo }),
+      id: `carry-${day.id}`,
+      carried: true,
+      sourceId: source.id,
+      sourceKey,
+    };
+  }
+
+  // The stops that shape a day's forecast, in arrival order.
+  function effectiveWaypoints(day) {
+    const own = sortedWaypoints(day);
+    return day.carry ? [day.carry, ...own] : own;
+  }
+
+  function refreshForecasts({ force = false, onlyDay = null } = {}) {
+    itinerary.forEach(syncCarry);
+    const jobs = [];
+    for (const day of onlyDay ? [onlyDay] : itinerary) {
+      if (classifyDate(day.date) !== "forecastable") continue;
+      for (const w of effectiveWaypoints(day)) {
+        if (w.status === "loading") continue;
+        const stale = !w.fetchedAt || Date.now() - w.fetchedAt > STALE_AFTER_MS;
+        if (force || w.status === "idle" || w.status === "error" || stale || w.offline) {
+          jobs.push(resolveWaypoint(day, w, { force }));
+        }
       }
-    });
-    renderItinerary();
-
-    const pendingDays = itinerary.filter(
-      (d) => classifyDate(d.date) === "forecastable" && d.waypoints.some((w) => w.status === "idle")
-    );
-    if (pendingDays.length) {
-      updateStatusBanner(`Fetching forecasts for ${pendingDays.length} day(s)…`);
-      Promise.allSettled(pendingDays.map(resolveDay)).then(() => {
-        hideStatusBanner();
-      });
     }
+    renderItinerary();
+    return Promise.allSettled(jobs);
   }
 
   // ---------- CSV import ----------
 
   function parseCSV(text) {
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
-
-    const rows = lines.map((line) => splitCsvLine(line));
-
+    const lines = text.split(/\r?\n/);
     const stops = [];
-    for (const row of rows) {
-      if (row.length < 2) continue;
+    const skipped = [];
+    const today = todayStr();
+
+    lines.forEach((rawLine, idx) => {
+      const line = rawLine.trim();
+      const lineNo = idx + 1;
+      if (!line) return;
+      const row = splitCsvLine(line).map((c) => c.trim());
+      if (stops.length === 0 && skipped.length === 0 && /date/i.test(row[0] || "")) return; // header
+
       let rawDate, rawTime, location;
       if (row.length >= 3) {
-        [rawDate, rawTime, location] = row;
-      } else {
+        [rawDate, rawTime] = row;
+        location = row.slice(2).join(", ");
+      } else if (row.length === 2) {
         [rawDate, location] = row;
         rawTime = "";
+      } else {
+        skipped.push({ lineNo, reason: "expected date, time, location" });
+        return;
       }
-      const parsedDate = parseFlexibleDate(rawDate.trim());
-      if (!parsedDate) continue; // likely a header row or bad row, skip
-      const loc = (location || "").trim();
-      if (!loc) continue;
-      const parsedTime = parseFlexibleTime((rawTime || "").trim());
-      stops.push({ date: parsedDate, time: parsedTime, location: loc });
-    }
-    return stops;
+
+      const date = parseFlexibleDate(rawDate);
+      if (!date) {
+        skipped.push({ lineNo, reason: `"${rawDate}" isn't a valid date` });
+        return;
+      }
+      if (date < today) {
+        skipped.push({ lineNo, reason: "date is in the past" });
+        return;
+      }
+      if (!location) {
+        skipped.push({ lineNo, reason: "missing location" });
+        return;
+      }
+      const time = parseFlexibleTime(rawTime);
+      if (time === undefined) {
+        skipped.push({ lineNo, reason: `"${rawTime}" isn't a valid time` });
+        return;
+      }
+      stops.push({ date, time, location });
+    });
+    return { stops, skipped };
   }
 
   function splitCsvLine(line) {
@@ -429,7 +683,10 @@
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
       if (c === '"') {
-        inQuotes = !inQuotes;
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else inQuotes = !inQuotes;
       } else if (c === "," && !inQuotes) {
         result.push(cur);
         cur = "";
@@ -441,23 +698,94 @@
     return result;
   }
 
+  function buildCsvTemplate() {
+    const d1 = addDays(todayStr(), 3);
+    const d2 = addDays(todayStr(), 4);
+    const dmy = (s) => s.split("-").reverse().join("/");
+    return [
+      "date,time,location",
+      `${dmy(d1)},,"Lisbon, Portugal"`,
+      `${dmy(d2)},09:00,"Lisbon, Portugal"`,
+      `${dmy(d2)},13:00,"Evora, Portugal"`,
+      `${dmy(d2)},18:00,"Seville, Spain"`,
+      "",
+    ].join("\n");
+  }
+
+  // ---------- share links ----------
+
+  function base64UrlEncode(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    bytes.forEach((b) => (bin += String.fromCharCode(b)));
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function base64UrlDecode(str) {
+    const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "===".slice((b64.length + 3) % 4));
+    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  }
+
+  function encodeTrip() {
+    const days = [...itinerary]
+      .filter((d) => classifyDate(d.date) !== "past")
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((d) => [
+        d.date,
+        sortedWaypoints(d).map((w) => {
+          const entry = [w.time || "", w.geo ? w.geo.resolvedName : w.location];
+          if (w.geo) entry.push(+w.geo.lat.toFixed(4), +w.geo.lon.toFixed(4), w.geo.timezone || "");
+          return entry;
+        }),
+      ]);
+    return base64UrlEncode(JSON.stringify({ v: 1, d: days }));
+  }
+
+  function shareUrl() {
+    return `${location.origin}${location.pathname}#trip=${encodeTrip()}`;
+  }
+
+  // Returns a list of {date, time, location, geo} or throws.
+  function decodeTrip(encoded) {
+    const data = JSON.parse(base64UrlDecode(encoded));
+    if (!data || data.v !== 1 || !Array.isArray(data.d)) throw new Error("Unsupported trip link");
+    const stops = [];
+    for (const [date, wps] of data.d) {
+      if (!isValidDateStr(date) || !Array.isArray(wps)) continue;
+      for (const [time, loc, lat, lon, tz] of wps) {
+        if (typeof loc !== "string" || !loc.trim()) continue;
+        const t = time && parseFlexibleTime(time);
+        const hasGeo = Number.isFinite(lat) && Number.isFinite(lon);
+        stops.push({
+          date,
+          time: t || null,
+          location: loc.slice(0, 200),
+          geo: hasGeo ? { lat, lon, resolvedName: loc.slice(0, 200), timezone: typeof tz === "string" && tz ? tz : null } : null,
+        });
+      }
+    }
+    if (!stops.length) throw new Error("Empty trip link");
+    return stops;
+  }
+
   // ---------- rendering ----------
 
   const listEl = document.getElementById("itinerary-list");
-  const statusBannerEl = document.getElementById("status-banner");
+  const pastGroupEl = document.getElementById("past-group");
+  const pastListEl = document.getElementById("past-list");
+  const pastLabelEl = document.getElementById("past-group-label");
   const itinerarySectionEl = document.getElementById("itinerary-section");
   const welcomeCardEl = document.getElementById("welcome-card");
+  const announcerEl = document.getElementById("sr-announcer");
 
-  function updateStatusBanner(msg) {
-    statusBannerEl.textContent = msg;
-    statusBannerEl.hidden = false;
-  }
-  function hideStatusBanner() {
-    statusBannerEl.hidden = true;
+  function announce(msg) {
+    announcerEl.textContent = "";
+    requestAnimationFrame(() => (announcerEl.textContent = msg));
   }
 
   function sortedItinerary() {
-    return [...itinerary].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    return [...itinerary].sort((a, b) => a.date.localeCompare(b.date));
   }
 
   function sortedWaypoints(day) {
@@ -466,10 +794,31 @@
     );
   }
 
-  function updateHeaderActionState() {
+  function placeName(w) {
+    return w.geo ? w.geo.resolvedName : w.location;
+  }
+
+  function shortPlace(w) {
+    return placeName(w).split(",")[0];
+  }
+
+  // Preserve keyboard focus across re-renders: focusable elements carry a
+  // stable data-focus-key, which we look up again after rebuilding the DOM.
+  function withFocusPreserved(fn) {
+    const active = document.activeElement;
+    const key = active && active.dataset ? active.dataset.focusKey : null;
+    fn();
+    if (key && !document.activeElement?.dataset?.focusKey) {
+      const el = document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+      if (el) el.focus({ preventScroll: true });
+    }
+  }
+
+  function updateChromeState() {
     const hasData = itinerary.length > 0;
-    ["edit-itinerary-btn", "clear-data-btn", "mobile-edit-btn", "mobile-clear-btn"].forEach((id) => {
-      document.getElementById(id).disabled = !hasData;
+    document.body.classList.toggle("has-trip", hasData);
+    document.querySelectorAll("#app-menu [data-needs-trip]").forEach((el) => {
+      el.disabled = !hasData;
     });
   }
 
@@ -477,59 +826,162 @@
     const sorted = sortedItinerary();
     itinerarySectionEl.hidden = sorted.length === 0;
     welcomeCardEl.hidden = sorted.length > 0;
-    updateHeaderActionState();
+    updateChromeState();
 
-    listEl.querySelectorAll(".entry-card").forEach((n) => n.remove());
+    const past = sorted.filter((d) => classifyDate(d.date) === "past");
+    const current = sorted.filter((d) => classifyDate(d.date) !== "past");
 
-    for (const day of sorted) {
-      listEl.appendChild(renderDayCard(day));
+    withFocusPreserved(() => {
+      pastGroupEl.hidden = past.length === 0;
+      pastLabelEl.textContent = `Past days (${past.length})`;
+      pastListEl.replaceChildren(...past.map(renderDayCard));
+      listEl.replaceChildren(...current.map(renderDayCard), renderAddDayButton());
+    });
+    renderTripMeta(current, sorted);
+  }
+
+  // ---------- adding stops: defaults ----------
+
+  let openAddStop = () => {}; // assigned in init once the dialog exists
+
+  // A new stop on an existing day defaults to 30 minutes after that day's
+  // latest timed stop (or no time, if none of its stops have one).
+  function nextStopTimeForDay(day) {
+    const timed = day.waypoints.map((w) => timeToMinutes(w.time)).filter((m) => m !== null);
+    if (!timed.length) return null;
+    return minutesToTime(Math.min(Math.max(...timed) + 30, 23 * 60 + 59));
+  }
+
+  const NEW_DAY_TIME = "08:00";
+
+  // The day after the last one in the trip (never in the past).
+  function nextNewDayDate() {
+    const sorted = sortedItinerary();
+    const today = todayStr();
+    if (!sorted.length) return today;
+    const next = addDays(sorted[sorted.length - 1].date, 1);
+    return next < today ? today : next;
+  }
+
+  function renderAddDayButton() {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "add-day-btn";
+    btn.dataset.focusKey = "add-day";
+    btn.setAttribute("aria-haspopup", "dialog");
+    const date = nextNewDayDate();
+    btn.innerHTML = `${iconHtml("calendar-plus")} <span>Add another day</span>
+      <span class="add-day-hint">${escapeHtml(formatDisplayDate(date))} · ${escapeHtml(formatTimeLabel(NEW_DAY_TIME))}</span>`;
+    btn.addEventListener("click", () => openAddStop({ date: nextNewDayDate(), time: NEW_DAY_TIME }));
+    return btn;
+  }
+
+  function addToDayButton(day) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "link-btn add-to-day-btn";
+    btn.dataset.focusKey = `add-to-day:${day.id}`;
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.innerHTML = `${iconHtml("plus")} Add stop to this day`;
+    btn.setAttribute("aria-label", `Add stop to ${formatDisplayDate(day.date)}`);
+    btn.addEventListener("click", () => openAddStop({ date: day.date, time: nextStopTimeForDay(day) }));
+    return btn;
+  }
+
+  const rangeFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+  function renderTripMeta(current, all) {
+    const meta = document.getElementById("trip-meta");
+    if (!current.length) {
+      meta.textContent = all.length ? "All days are in the past" : "";
+      return;
     }
+    const first = parseLocalDate(current[0].date);
+    const last = parseLocalDate(current[current.length - 1].date);
+    const range =
+      current.length === 1 ? rangeFmt.format(first) : rangeFmt.formatRange ? rangeFmt.formatRange(first, last) : `${rangeFmt.format(first)} – ${rangeFmt.format(last)}`;
+    const stops = current.reduce((n, d) => n + d.waypoints.length, 0);
+    meta.textContent = `${range} · ${current.length} day${current.length === 1 ? "" : "s"} · ${stops} stop${stops === 1 ? "" : "s"}`;
+  }
+
+  function renderDay(day) {
+    const existing = document.querySelector(`.entry-card[data-day-id="${CSS.escape(day.id)}"]`);
+    if (!existing || !itinerary.includes(day)) return;
+    withFocusPreserved(() => existing.replaceWith(renderDayCard(day)));
+  }
+
+  function dayState(day) {
+    const cls = classifyDate(day.date);
+    if (cls !== "forecastable") return { status: cls, ready: [], errored: [], pending: false };
+    const ws = effectiveWaypoints(day);
+    const ready = ws.filter((w) => w.forecast);
+    const errored = ws.filter((w) => w.status === "error" && !w.forecast);
+    const pending = ws.some((w) => w.status === "loading" || w.status === "idle");
+    let status;
+    if (!ready.length) status = pending ? "loading" : "error";
+    else if (errored.length) status = "partial";
+    else status = "ready";
+    return { status, ready, errored, pending };
   }
 
   function renderDayCard(day) {
-    const card = document.createElement("div");
+    const waypoints = classifyDate(day.date) === "forecastable" ? effectiveWaypoints(day) : sortedWaypoints(day);
+    const state = dayState(day);
+    const card = document.createElement("article");
     card.className = "entry-card";
     card.dataset.dayId = day.id;
-    if (day.status === "past") card.classList.add("is-past");
-    if (day.status === "out-of-range") card.classList.add("is-out-of-range");
+    card.classList.add(`is-${state.status}`);
+
+    const titleId = `day-title-${day.id}`;
+    card.setAttribute("aria-labelledby", titleId);
+
+    const rel = relativeDayLabel(day.date);
+    const dateHtml = `<span class="entry-date" id="${titleId}">${escapeHtml(formatDisplayDate(day.date))}${
+      rel ? ` <span class="day-badge${rel === "Today" ? " is-today" : ""}">${rel}</span>` : ""
+    }</span>`;
+    const routeHtml = `<span class="entry-route">${renderRouteLabel(waypoints)}</span>`;
+
+    // Past and out-of-range days have nothing to expand: render them flat.
+    if (state.status === "past" || state.status === "out-of-range") {
+      const availableFrom = addDays(day.date, -(MAX_FORECAST_DAYS - 1));
+      const tag =
+        state.status === "past"
+          ? ""
+          : `<span class="entry-tag out-of-range">${iconHtml("hourglass-half")} Forecast available from ${escapeHtml(
+              formatDisplayDate(availableFrom, { weekday: false })
+            )}</span>`;
+      card.innerHTML = `<div class="entry-static"><span class="entry-meta">${dateHtml}${routeHtml}${tag}</span></div>`;
+      if (state.status === "out-of-range") card.firstElementChild.appendChild(addToDayButton(day));
+      return card;
+    }
+
     const isCollapsed = collapsedDays.has(day.id);
     if (isCollapsed) card.classList.add("is-collapsed");
+    const bodyId = `day-body-${day.id}`;
 
-    const { weekday, rest } = formatDisplayDate(day.date);
-    const waypoints = sortedWaypoints(day);
-
-    const top = document.createElement("div");
-    top.className = "entry-top";
-    top.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
-      toggleDayCollapsed(day.id);
-    });
-
-    const chevron = document.createElement("i");
-    chevron.className = `fa-solid ${isCollapsed ? "fa-chevron-right" : "fa-chevron-down"} chevron day-chevron`;
-    chevron.setAttribute("aria-hidden", "true");
-    top.appendChild(chevron);
-
-    const meta = document.createElement("div");
-    meta.className = "entry-meta";
-    meta.innerHTML = `
-      <div class="entry-date">${rest} <span class="weekday">${weekday}</span></div>
-      <div class="entry-route">${renderRouteLabel(waypoints)}</div>
-      ${renderTag(day)}
+    const heading = document.createElement("h3");
+    heading.className = "entry-heading";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "entry-toggle";
+    toggle.dataset.focusKey = `toggle:${day.id}`;
+    toggle.setAttribute("aria-expanded", String(!isCollapsed));
+    toggle.setAttribute("aria-controls", bodyId);
+    toggle.innerHTML = `
+      ${iconHtml("chevron-right", "chevron day-chevron")}
+      <span class="entry-meta">${dateHtml}${routeHtml}${renderTag(state)}</span>
+      ${isCollapsed ? renderCollapsedSummary(state) : ""}
     `;
+    toggle.addEventListener("click", () => toggleDayCollapsed(day.id));
+    heading.appendChild(toggle);
+    card.appendChild(heading);
 
-    top.appendChild(meta);
-    card.appendChild(top);
-
-    const waypointsEl = document.createElement("div");
-    waypointsEl.className = "waypoint-chips";
-    waypoints.forEach((w) => waypointsEl.appendChild(renderWaypointChip(w)));
-    card.appendChild(waypointsEl);
-
-    const forecastEl = document.createElement("div");
-    forecastEl.className = "entry-forecast";
-    forecastEl.appendChild(renderForecastBody(day, waypoints));
-    card.appendChild(forecastEl);
+    const body = document.createElement("div");
+    body.className = "entry-body";
+    body.id = bodyId;
+    body.hidden = isCollapsed;
+    if (!isCollapsed) body.appendChild(renderForecastBody(day, waypoints, state));
+    card.appendChild(body);
 
     return card;
   }
@@ -537,113 +989,40 @@
   function toggleDayCollapsed(dayId) {
     if (collapsedDays.has(dayId)) collapsedDays.delete(dayId);
     else collapsedDays.add(dayId);
-    renderItinerary();
-  }
-
-  function closestDay() {
-    if (!itinerary.length) return null;
-    const today = todayStr();
-    let closest = itinerary[0];
-    let bestDiff = Infinity;
-    for (const day of itinerary) {
-      const diff = Math.abs(parseLocalDate(day.date) - parseLocalDate(today));
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        closest = day;
-      }
-    }
-    return closest;
-  }
-
-  function scrollToClosestDay() {
-    const closest = closestDay();
-    if (!closest) return;
-    requestAnimationFrame(() => {
-      const el = listEl.querySelector(`[data-day-id="${closest.id}"]`);
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+    const day = itinerary.find((d) => d.id === dayId);
+    if (day) renderDay(day);
   }
 
   function renderRouteLabel(waypoints) {
     return waypoints
-      .map((w) => escapeHtml(w.geo ? w.geo.resolvedName : w.location))
+      .map((w) => {
+        const name = escapeHtml(waypoints.length > 1 ? shortPlace(w) : placeName(w));
+        return w.carried ? `<span class="is-carried" title="Where you are from the previous day">${name}</span>` : name;
+      })
       .join(` ${iconHtml("arrow-right", "route-label-arrow")} `);
   }
 
-  function renderWaypointChip(w) {
-    const chip = document.createElement("span");
-    chip.className = "waypoint-chip";
-    const timeLabel = formatTimeLabel(w.time);
-    chip.innerHTML = `${timeLabel ? `<b>${timeLabel}</b> · ` : ""}${escapeHtml(
-      w.geo ? w.geo.resolvedName : w.location
-    )}`;
-    return chip;
-  }
-
-  function renderTag(day) {
-    switch (day.status) {
-      case "past":
-        return `<span class="entry-tag past">Past date — no forecast needed</span>`;
-      case "out-of-range":
-        return `<span class="entry-tag out-of-range">Too far out — forecast not yet available</span>`;
+  function renderTag(state) {
+    switch (state.status) {
       case "loading":
-        return `<span class="entry-tag loading">Loading forecast…</span>`;
+        return `<span class="entry-tag loading">${iconHtml("spinner", "fa-spin-pulse")} Loading forecast…</span>`;
       case "error":
-        return `<span class="entry-tag error">Could not load forecast for this day</span>`;
-      case "partial": {
-        const total = day.waypoints.length;
-        const ready = day.waypoints.filter((w) => w.status === "ready").length;
-        return `<span class="entry-tag out-of-range">Partial — ${ready} of ${total} stops loaded</span>`;
-      }
+        return `<span class="entry-tag error">${iconHtml("triangle-exclamation")} Forecast unavailable</span>`;
+      case "partial":
+        return `<span class="entry-tag warn">${iconHtml("triangle-exclamation")} ${state.ready.length} of ${
+          state.ready.length + state.errored.length
+        } stops loaded</span>`;
       default:
-        return "";
+        return state.pending ? `<span class="entry-tag loading">${iconHtml("rotate", "fa-spin")} Updating…</span>` : "";
     }
   }
 
-  function renderForecastBody(day, waypoints) {
-    const wrap = document.createElement("div");
-
-    if (day.status === "past") {
-      wrap.innerHTML = `<p class="placeholder-msg">This date has already passed.</p>`;
-      return wrap;
-    }
-    if (day.status === "out-of-range") {
-      wrap.innerHTML = `<p class="placeholder-msg">Forecasts are only available up to ${MAX_FORECAST_DAYS} days ahead. Check back closer to the date.</p>`;
-      return wrap;
-    }
-    if (day.status === "idle" || day.status === "loading") {
-      wrap.innerHTML = `<p class="placeholder-msg">Fetching forecast…</p>`;
-      return wrap;
-    }
-
-    const readyWaypoints = waypoints.filter((w) => w.status === "ready" && w.forecast);
-    const erroredWaypoints = waypoints.filter((w) => w.status === "error");
-
-    if (!readyWaypoints.length) {
-      wrap.innerHTML = `<p class="placeholder-msg">Could not load a forecast for this day: ${escapeHtml(
-        erroredWaypoints.map((w) => w.error).join("; ") || "unknown error"
-      )}</p>`;
-      return wrap;
-    }
-
-    wrap.appendChild(renderSimpleForecast(readyWaypoints));
-    wrap.appendChild(renderTemperatureChart(buildCompositeHourly(readyWaypoints)));
-
-    if (erroredWaypoints.length) {
-      const p = document.createElement("p");
-      p.className = "placeholder-msg";
-      p.textContent = `Skipped: ${erroredWaypoints.map((w) => `${w.location} (${w.error})`).join("; ")}`;
-      wrap.appendChild(p);
-    }
-
-    return wrap;
-  }
+  // ---------- forecast summaries ----------
 
   function nearestHourValue(w, hourIndex) {
     const h = w.forecast.hourly;
     const idx = Math.min(hourIndex, h.time.length - 1);
     return {
-      time: h.time[idx],
       temp: h.temperature_2m[idx],
       precip: h.precipitation_probability ? h.precipitation_probability[idx] : null,
       wind: h.windspeed_10m ? h.windspeed_10m[idx] : null,
@@ -651,213 +1030,500 @@
     };
   }
 
-  function renderSimpleForecast(readyWaypoints) {
-    const wrap = document.createElement("div");
+  // One row per hour. Each hour takes the forecast of the stop you've most
+  // recently arrived at (readyWaypoints must be in arrival order), so a stop at
+  // 8:30 takes over from the 8:00 row, so there's data around the arrival time.
+  // Hours before the first known stop fall
+  // back to that first stop, the best guess we have.
+  function buildCompositeHourly(readyWaypoints) {
+    const withMinutes = readyWaypoints.map((w) => ({ w, minutes: timeToMinutesOrDefault(w.time) }));
+    const hours = readyWaypoints[0].forecast.hourly.time.length;
+    const rows = [];
+    for (let hourIndex = 0; hourIndex < Math.min(24, hours); hourIndex++) {
+      let active = withMinutes[0];
+      for (const entry of withMinutes) if (Math.floor(entry.minutes / 60) <= hourIndex) active = entry;
+      rows.push({ hourIndex, ...nearestHourValue(active.w, hourIndex), waypoint: active.w });
+    }
+    return rows;
+  }
 
+  function daySummary(readyWaypoints, rows) {
     if (readyWaypoints.length === 1) {
-      const w = readyWaypoints[0];
-      const daily = w.forecast.daily;
-      const [desc, icon] = weatherInfo(daily.weathercode[0]);
-      const hi = Math.round(daily.temperature_2m_max[0]);
-      const lo = Math.round(daily.temperature_2m_min[0]);
-      const precipProb = daily.precipitation_probability_max ? daily.precipitation_probability_max[0] : null;
-      const precipSum = daily.precipitation_sum ? daily.precipitation_sum[0] : null;
-      const wind = daily.windspeed_10m_max ? Math.round(daily.windspeed_10m_max[0]) : null;
+      const d = readyWaypoints[0].forecast.daily;
+      return {
+        code: d.weathercode[0],
+        hi: d.temperature_2m_max[0],
+        lo: d.temperature_2m_min[0],
+        precip: d.precipitation_probability_max ? d.precipitation_probability_max[0] : null,
+      };
+    }
+    const temps = rows.map((r) => r.temp);
+    const precips = rows.map((r) => r.precip).filter((p) => p !== null);
+    return {
+      code: Math.max(...rows.map((r) => r.code)), // worst weather you'll actually be in
+      hi: Math.max(...temps),
+      lo: Math.min(...temps),
+      precip: precips.length ? Math.max(...precips) : null,
+    };
+  }
 
+  function rainOutlook(rows) {
+    const daytime = rows.filter((r) => r.hourIndex >= 6 && r.hourIndex <= 22 && r.precip !== null);
+    if (!daytime.length) return null;
+    const first = daytime.find((r) => r.precip >= RAIN_LIKELY_PCT);
+    if (first) {
+      const allDay = daytime.filter((r) => r.precip >= RAIN_LIKELY_PCT).length > daytime.length * 0.75;
+      return allDay ? "Rain likely most of the day" : `Rain likely from ${formatMinutes(first.hourIndex * 60)}`;
+    }
+    const max = Math.max(...daytime.map((r) => r.precip));
+    if (max < 20) return "Dry day";
+    return `Rain chance up to ${max}%`;
+  }
+
+  function renderCollapsedSummary(state) {
+    if (!state.ready.length) return "";
+    const rows = buildCompositeHourly(state.ready);
+    const s = daySummary(state.ready, rows);
+    const { desc } = weatherInfo(s.code);
+    return `
+      <span class="entry-summary">
+        <span class="entry-summary-icon" title="${escapeHtml(desc)}">${weatherIconHtml(s.code)}<span class="visually-hidden">${escapeHtml(desc)},</span></span>
+        <span class="entry-summary-temps">${fmtTemp(s.hi)}<span class="lo">/${fmtTemp(s.lo)}</span></span>
+        ${s.precip !== null ? `<span class="entry-summary-rain">${iconHtml("umbrella")}<span class="visually-hidden">rain chance</span> ${s.precip}%</span>` : ""}
+      </span>`;
+  }
+
+  function renderForecastBody(day, waypoints, state) {
+    const wrap = document.createElement("div");
+    wrap.className = "entry-forecast";
+
+    if (state.status === "loading") {
       wrap.innerHTML = `
-        <div class="forecast-simple">
-          <div class="forecast-icon">${iconHtml(icon)}</div>
-          <div>
-            <div class="forecast-temps">${hi}° <span class="lo">/ ${lo}°</span></div>
-            <div class="forecast-desc">${escapeHtml(desc)}</div>
-          </div>
-          <div class="forecast-stats">
-            ${precipProb !== null ? `<span>${iconHtml("umbrella")} ${precipProb}% chance</span>` : ""}
-            ${precipSum !== null ? `<span>${iconHtml("droplet")} ${precipSum}mm</span>` : ""}
-            ${wind !== null ? `<span>${iconHtml("wind")} ${wind} km/h</span>` : ""}
-          </div>
+        <div class="skeleton" aria-hidden="true">
+          <div class="skeleton-row"><span class="sk sk-icon"></span><span class="sk sk-line"></span><span class="sk sk-line short"></span></div>
+          <div class="sk sk-chart"></div>
         </div>
-      `;
+        <span class="visually-hidden">Loading forecast…</span>`;
+      wrap.appendChild(renderDayFooter(day, state));
       return wrap;
     }
 
-    // multi-stop day: one mini card per waypoint, at its own local time, in route order
-    const route = document.createElement("div");
+    if (state.ready.length) {
+      const rows = buildCompositeHourly(state.ready);
+      wrap.appendChild(
+        state.ready.length === 1 ? renderSingleStopSummary(state.ready[0]) : renderRouteSummary(state.ready, rows)
+      );
+      const single = state.ready.length === 1 ? state.ready[0] : null;
+      wrap.appendChild(
+        createHourlyChart(rows, {
+          dayId: day.id,
+          dateStr: day.date,
+          multiStop: state.ready.length > 1,
+          highlightMinutes: single && single.time ? timeToMinutes(single.time) : null,
+        })
+      );
+      wrap.appendChild(renderHourlyTable(day, rows, state.ready.length > 1));
+    }
+
+    if (state.errored.length) wrap.appendChild(renderErrors(day, state.errored));
+
+    wrap.appendChild(renderDayFooter(day, state));
+    return wrap;
+  }
+
+  function renderDayFooter(day, state) {
+    const footer = document.createElement("div");
+    footer.className = "entry-footer";
+    const status = document.createElement("span");
+    status.className = "entry-footer-status";
+
+    const fetchedTimes = state.ready.map((w) => w.fetchedAt).filter(Boolean);
+    if (fetchedTimes.length) {
+      const oldest = Math.min(...fetchedTimes);
+      const offline = state.ready.some((w) => w.offline);
+      status.innerHTML = `
+        <span class="updated-label${offline ? " is-offline" : ""}">
+          ${offline ? `${iconHtml("wifi")} Offline. ` : ""}Updated <time data-fetched-at="${oldest}" datetime="${new Date(oldest).toISOString()}">${formatRelativeTime(oldest)}</time>
+        </span>`;
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "link-btn";
+      refresh.dataset.focusKey = `refresh:${day.id}`;
+      refresh.innerHTML = `${iconHtml("rotate")} Refresh`;
+      refresh.disabled = state.pending;
+      refresh.addEventListener("click", () => refreshForecasts({ force: true, onlyDay: day }));
+      status.appendChild(refresh);
+    }
+
+    footer.append(status, addToDayButton(day));
+    return footer;
+  }
+
+  function renderErrors(day, errored) {
+    const box = document.createElement("div");
+    box.className = "error-box";
+    const list = errored
+      .map(
+        (w) =>
+          `<li><strong>${escapeHtml(w.location)}</strong>${w.carried ? " (from the previous day)" : ""}: ${escapeHtml(
+            w.errorKind === "not-found" ? "we couldn't find this place." : w.error
+          )}</li>`
+      )
+      .join("");
+    box.innerHTML = `<ul class="error-list">${list}</ul>`;
+    const actions = document.createElement("div");
+    actions.className = "error-actions";
+
+    const anyNetwork = errored.some((w) => w.errorKind !== "not-found");
+    if (anyNetwork) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-secondary btn-small";
+      retry.dataset.focusKey = `retry:${day.id}`;
+      retry.innerHTML = `${iconHtml("rotate-right")} Retry`;
+      retry.addEventListener("click", () => refreshForecasts({ onlyDay: day }));
+      actions.appendChild(retry);
+    }
+    const notFound = errored.find((w) => w.errorKind === "not-found");
+    if (notFound) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "btn btn-secondary btn-small";
+      edit.innerHTML = `${iconHtml("pen")} Fix location`;
+      edit.addEventListener("click", () => openManageDialog({ editWaypointId: notFound.sourceId || notFound.id }));
+      actions.appendChild(edit);
+    }
+    box.appendChild(actions);
+    return box;
+  }
+
+  function renderSingleStopSummary(w) {
+    const daily = w.forecast.daily;
+    const code = daily.weathercode[0];
+    const { desc } = weatherInfo(code);
+    const precipProb = daily.precipitation_probability_max ? daily.precipitation_probability_max[0] : null;
+    const precipSum = daily.precipitation_sum ? daily.precipitation_sum[0] : null;
+    const wind = daily.windspeed_10m_max ? daily.windspeed_10m_max[0] : null;
+
+    let atTime = "";
+    if (w.time) {
+      const v = nearestHourValue(w, Math.floor(timeToMinutes(w.time) / 60));
+      atTime = `<div class="forecast-at">${iconHtml("clock")} At ${escapeHtml(formatTimeLabel(w.time))}: <strong>${fmtTemp(
+        v.temp
+      )}</strong>, ${escapeHtml(weatherInfo(v.code).desc.toLowerCase())}${v.precip !== null ? `, ${v.precip}% rain` : ""}</div>`;
+    }
+
+    const el = document.createElement("div");
+    el.className = "forecast-simple";
+    el.innerHTML = `
+      <div class="forecast-icon">${weatherIconHtml(code)}</div>
+      <div class="forecast-main">
+        <div class="forecast-temps">${fmtTemp(daily.temperature_2m_max[0])}<span class="unit">${tempUnit()}</span> <span class="lo">/ ${fmtTemp(
+      daily.temperature_2m_min[0]
+    )}</span></div>
+        <div class="forecast-desc">${escapeHtml(desc)}</div>
+      </div>
+      <dl class="forecast-stats">
+        ${precipProb !== null ? `<div><dt>${iconHtml("umbrella")}<span class="visually-hidden">Rain chance</span></dt><dd>${precipProb}% chance</dd></div>` : ""}
+        ${precipSum !== null ? `<div><dt>${iconHtml("droplet")}<span class="visually-hidden">Rain total</span></dt><dd>${fmtPrecip(precipSum)}</dd></div>` : ""}
+        ${wind !== null ? `<div><dt>${iconHtml("wind")}<span class="visually-hidden">Max wind</span></dt><dd>${fmtWind(wind)}</dd></div>` : ""}
+      </dl>
+      ${atTime}
+    `;
+    return el;
+  }
+
+  function renderRouteSummary(readyWaypoints, rows) {
+    const wrap = document.createElement("div");
+    const s = daySummary(readyWaypoints, rows);
+    const outlook = rainOutlook(rows);
+    const summary = document.createElement("p");
+    summary.className = "route-summary";
+    summary.innerHTML = `${weatherIconHtml(s.code)} <strong>${fmtTemp(s.lo)} to ${fmtTemp(s.hi)}${tempUnit()}</strong> along the way${
+      outlook ? ` · ${escapeHtml(outlook)}` : ""
+    }`;
+    wrap.appendChild(summary);
+
+    const route = document.createElement("ol");
     route.className = "route-forecast";
     readyWaypoints.forEach((w, i) => {
-      const minutes = timeToMinutesOrDefault(w.time);
-      const hourIndex = Math.floor(minutes / 60);
-      const { temp, precip, wind, code } = nearestHourValue(w, hourIndex);
-      const [desc, icon] = weatherInfo(code);
-      const timeLabel = formatTimeLabel(w.time) || "Midday (no time set)";
-      const stop = document.createElement("div");
-      stop.className = "route-stop";
-      stop.innerHTML = `
-        <div class="route-stop-time">${timeLabel}</div>
-        <div class="route-stop-place">${escapeHtml(w.geo ? w.geo.resolvedName : w.location)}</div>
-        <div class="route-stop-icon">${iconHtml(icon)}</div>
-        <div class="route-stop-temp">${Math.round(temp)}°</div>
-        <div class="route-stop-desc">${escapeHtml(desc)}${precip !== null ? ` · ${iconHtml("umbrella")} ${precip}%` : ""}${
-        wind !== null ? ` · ${iconHtml("wind")} ${Math.round(wind)} km/h` : ""
+      const next = readyWaypoints[i + 1];
+      let hour;
+      let timeLabel;
+      if (w.carried) {
+        // show the last hour you're still there
+        const leave = next ? timeToMinutesOrDefault(next.time) : 24 * 60;
+        hour = Math.max(0, Math.floor(leave / 60) - 1);
+        timeLabel = next ? `Until ${formatTimeLabel(next.time)}` : "All day";
+      } else {
+        hour = Math.min(23, Math.floor(timeToMinutesOrDefault(w.time) / 60));
+        timeLabel = formatTimeLabel(w.time) || "Start of day";
+      }
+      const { temp, precip, wind, code } = nearestHourValue(w, hour);
+      const { desc } = weatherInfo(code);
+      const li = document.createElement("li");
+      li.className = `route-stop${w.carried ? " is-carried" : ""}`;
+      li.innerHTML = `
+        <div class="route-stop-time">${escapeHtml(timeLabel)}${w.carried ? ` <span class="route-stop-note">from previous day</span>` : ""}</div>
+        <div class="route-stop-place" title="${escapeHtml(placeName(w))}">${escapeHtml(placeName(w))}</div>
+        <div class="route-stop-wx">
+          <span class="route-stop-icon">${weatherIconHtml(code)}</span>
+          <span class="route-stop-temp">${fmtTemp(temp)}</span>
+        </div>
+        <div class="route-stop-desc">${escapeHtml(desc)}</div>
+        <div class="route-stop-desc">${precip !== null ? `${iconHtml("umbrella")} ${precip}%` : ""}${
+        wind !== null ? ` · ${iconHtml("wind")} ${fmtWind(wind)}` : ""
       }</div>
       `;
-      route.appendChild(stop);
-      if (i < readyWaypoints.length - 1) {
-        const arrow = document.createElement("div");
-        arrow.className = "route-arrow";
-        arrow.innerHTML = iconHtml("arrow-right");
-        route.appendChild(arrow);
-      }
+      route.appendChild(li);
     });
     wrap.appendChild(route);
     return wrap;
   }
 
-  function buildCompositeHourly(readyWaypoints) {
-    if (readyWaypoints.length === 1) {
-      const w = readyWaypoints[0];
-      const h = w.forecast.hourly;
-      return h.time.map((t, i) => ({
-        hourIndex: i,
-        time: t,
-        temp: h.temperature_2m[i],
-        precip: h.precipitation_probability ? h.precipitation_probability[i] : null,
-        wind: h.windspeed_10m ? h.windspeed_10m[i] : null,
-        code: h.weathercode[i],
-        waypoint: w,
-      }));
-    }
-
-    const withMinutes = readyWaypoints.map((w) => ({ w, minutes: timeToMinutesOrDefault(w.time) }));
-    const rows = [];
-    for (let hourIndex = 0; hourIndex < 24; hourIndex++) {
-      const hourMinutes = hourIndex * 60;
-      let best = withMinutes[0];
-      let bestDiff = Infinity;
-      for (const entry of withMinutes) {
-        const diff = Math.abs(hourMinutes - entry.minutes);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          best = entry;
-        }
-      }
-      const val = nearestHourValue(best.w, hourIndex);
-      rows.push({ hourIndex, ...val, waypoint: best.w });
-    }
-    return rows;
+  function renderHourlyTable(day, rows, multiStop) {
+    const details = document.createElement("details");
+    details.className = "hourly-details";
+    details.open = openHourlyTables.has(day.id);
+    details.addEventListener("toggle", () => {
+      if (details.open) openHourlyTables.add(day.id);
+      else openHourlyTables.delete(day.id);
+    });
+    const body = rows
+      .map((r) => {
+        const { desc } = weatherInfo(r.code);
+        return `<tr>
+          <th scope="row">${escapeHtml(formatMinutes(r.hourIndex * 60))}</th>
+          ${multiStop ? `<td class="col-place">${escapeHtml(shortPlace(r.waypoint))}</td>` : ""}
+          <td class="col-cond">${weatherIconHtml(r.code)} ${escapeHtml(desc)}</td>
+          <td class="num">${fmtTemp(r.temp)}</td>
+          <td class="num">${r.precip !== null ? `${r.precip}%` : "–"}</td>
+          <td class="num">${r.wind !== null ? fmtWind(r.wind) : "–"}</td>
+        </tr>`;
+      })
+      .join("");
+    details.innerHTML = `
+      <summary data-focus-key="table:${escapeHtml(day.id)}">${iconHtml("table-list")} Hourly details</summary>
+      <div class="hourly-table-wrap">
+        <table class="hourly-table">
+          <thead><tr>
+            <th scope="col">Time</th>${multiStop ? `<th scope="col">Stop</th>` : ""}
+            <th scope="col">Conditions</th><th scope="col" class="num">Temp</th>
+            <th scope="col" class="num">Rain</th><th scope="col" class="num">Wind</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>`;
+    return details;
   }
 
-  // ---------- hourly temperature chart ----------
+  // ---------- hourly chart ----------
 
-  function renderTemperatureChart(rows) {
-    const width = 600;
-    const height = 174;
-    const padLeft = 34;
-    const padRight = 12;
-    const iconRowH = 22;
-    const padTop = 14 + iconRowH;
-    const padBottom = 22;
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-    const n = rows.length;
+  const chartObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const draw = entry.target._drawChart;
+      if (draw) draw(entry.contentRect.width);
+    }
+  });
 
+  function createHourlyChart(rows, opts) {
     const container = document.createElement("div");
     container.className = "temp-chart";
-    if (!n) return container;
+    container.tabIndex = 0;
+    container.dataset.focusKey = `chart:${opts.dayId}`;
+    container.setAttribute("role", "group");
+    const temps = rows.map((r) => toDisplayTemp(r.temp));
+    const lo = Math.round(Math.min(...temps));
+    const hi = Math.round(Math.max(...temps));
+    container.setAttribute(
+      "aria-label",
+      `Hourly forecast chart, ${lo}° to ${hi}°. Use the left and right arrow keys to step through the hours.`
+    );
 
-    const temps = rows.map((r) => r.temp);
-    const rawMin = Math.min(...temps);
-    const rawMax = Math.max(...temps);
-    const span = Math.max(1, rawMax - rawMin);
-    const pad = Math.max(1, span * 0.15);
-    const domainMin = Math.floor(rawMin - pad);
-    const domainMax = Math.ceil(rawMax + pad);
+    const tooltip = document.createElement("div");
+    tooltip.className = "chart-tooltip";
+    tooltip.setAttribute("aria-hidden", "true");
+    const live = document.createElement("div");
+    live.className = "visually-hidden";
+    live.setAttribute("aria-live", "polite");
 
-    const xAt = (i) => (n <= 1 ? padLeft + plotW / 2 : padLeft + (i / (n - 1)) * plotW);
-    const yAt = (t) => padTop + (1 - (t - domainMin) / (domainMax - domainMin)) * plotH;
+    let geom = null;
+    let current = null; // hour index shown, or null
+    let lastWidth = 0;
+    let pinnedByTouch = false;
 
-    const points = rows.map((r, i) => [xAt(i), yAt(r.temp)]);
-    const linePath = points.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
-    const baseline = (padTop + plotH).toFixed(1);
-    const areaPath = `${linePath} L${points[points.length - 1][0].toFixed(1)},${baseline} L${points[0][0].toFixed(1)},${baseline} Z`;
-
-    const yTicks = [...new Set([domainMin, Math.round((domainMin + domainMax) / 2), domainMax])];
-    const yGridlines = yTicks
-      .map((t) => {
-        const y = yAt(t).toFixed(1);
-        return `<line x1="${padLeft}" y1="${y}" x2="${width - padRight}" y2="${y}" class="chart-grid" />
-          <text x="${padLeft - 6}" y="${y}" class="chart-axis-label" text-anchor="end" dominant-baseline="middle">${t}°</text>`;
-      })
-      .join("");
-
-    const tickCount = Math.min(4, n);
-    const xTickIdxs = [
-      ...new Set(
-        tickCount <= 1
-          ? [0]
-          : Array.from({ length: tickCount }, (_, k) => Math.round((k / (tickCount - 1)) * (n - 1)))
-      ),
-    ];
-    const xTicks = xTickIdxs
-      .map((i) => `<text x="${xAt(i).toFixed(1)}" y="${height - 4}" class="chart-axis-label" text-anchor="middle">${formatHourIndex(rows[i].hourIndex)}</text>`)
-      .join("");
-
-    const last = points[points.length - 1];
-    const lastLabelY = last[1] < padTop + 12 ? last[1] + 14 : last[1] - 10;
-    const endLabel = `<text x="${last[0].toFixed(1)}" y="${lastLabelY.toFixed(1)}" class="chart-end-label" text-anchor="middle">${Math.round(rows[n - 1].temp)}°</text>`;
-
-    const iconSize = 15;
-    const hourIcons = rows
-      .map((r, i) => {
-        const [, icon] = weatherInfo(r.code);
-        const x = (xAt(i) - iconSize / 2).toFixed(1);
-        return `<foreignObject x="${x}" y="2" width="${iconSize}" height="${iconSize}"><div class="chart-hour-icon">${iconHtml(icon)}</div></foreignObject>`;
-      })
-      .join("");
-
-    container.innerHTML = `
-      <svg viewBox="0 0 ${width} ${height}" class="temp-chart-svg" role="img" aria-label="Hourly temperature, from ${Math.round(rawMin)}° to ${Math.round(rawMax)}°">
-        ${hourIcons}
-        ${yGridlines}
-        <path d="${areaPath}" class="chart-area"></path>
-        <path d="${linePath}" class="chart-line"></path>
-        ${xTicks}
-        ${endLabel}
-        <line class="chart-crosshair" x1="0" y1="${padTop}" x2="0" y2="${padTop + plotH}"></line>
-        <circle class="chart-hover-dot" r="4.5" cx="0" cy="0"></circle>
-        <g class="chart-tooltip">
-          <rect class="chart-tooltip-bg" width="132" height="52" rx="6"></rect>
-          <text class="chart-tooltip-location" x="9" y="15"></text>
-          <text class="chart-tooltip-main" x="9" y="33"></text>
-          <text class="chart-tooltip-desc" x="9" y="46"></text>
-        </g>
-        <rect class="chart-hit-area" x="${padLeft}" y="0" width="${plotW}" height="${height}" fill="transparent"></rect>
-      </svg>
-    `;
-
-    wireChartInteraction(container, rows, { xAt, yAt, padLeft, plotW, width });
-    return container;
-  }
-
-  function wireChartInteraction(container, rows, geom) {
-    const svg = container.querySelector(".temp-chart-svg");
-    const hitArea = container.querySelector(".chart-hit-area");
-    const crosshair = container.querySelector(".chart-crosshair");
-    const dot = container.querySelector(".chart-hover-dot");
-    const tooltip = container.querySelector(".chart-tooltip");
-    const tooltipLocation = container.querySelector(".chart-tooltip-location");
-    const tooltipMain = container.querySelector(".chart-tooltip-main");
-    const tooltipDesc = container.querySelector(".chart-tooltip-desc");
     const n = rows.length;
+    const isToday = opts.dateStr === todayStr();
 
-    function showAt(index) {
+    function draw(width) {
+      if (!container.isConnected) return teardown();
+      const W = Math.max(260, Math.round(width));
+      if (W === lastWidth) return;
+      lastWidth = W;
+
+      const H = W < 420 ? 200 : 210;
+      const padL = 32;
+      const padR = 12;
+      const iconRow = 18;
+      const padT = iconRow + 14;
+      const rainH = 24;
+      const rainGap = 8;
+      const axisH = 20;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - rainH - rainGap - axisH;
+      const step = plotW / Math.max(1, n - 1);
+
+      const rawMin = Math.min(...temps);
+      const rawMax = Math.max(...temps);
+      const pad = Math.max(1, (rawMax - rawMin) * 0.15);
+      const dMin = Math.floor(rawMin - pad);
+      const dMax = Math.ceil(rawMax + pad);
+
+      const xAt = (i) => padL + i * step;
+      const yAt = (t) => padT + (1 - (t - dMin) / (dMax - dMin)) * plotH;
+      const rainTop = padT + plotH + rainGap;
+      geom = { xAt, yAt, padL, plotW, W, step, padT, plotH, rainTop, rainH };
+
+      const pts = temps.map((t, i) => [xAt(i), yAt(t)]);
+      const line = pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+      const base = (padT + plotH).toFixed(1);
+      const area = `${line} L${pts[n - 1][0].toFixed(1)},${base} L${pts[0][0].toFixed(1)},${base} Z`;
+
+      const yTicks = [...new Set([dMin, Math.round((dMin + dMax) / 2), dMax])];
+      const grid = yTicks
+        .map((t) => {
+          const y = yAt(t).toFixed(1);
+          return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" class="chart-grid" />
+            <text x="${padL - 6}" y="${y}" class="chart-axis-label" text-anchor="end" dominant-baseline="middle">${t}°</text>`;
+        })
+        .join("");
+
+      // stop segments on multi-stop days: alternating bands + labels
+      let segments = "";
+      if (opts.multiStop) {
+        const runs = [];
+        rows.forEach((r, i) => {
+          const lastRun = runs[runs.length - 1];
+          if (lastRun && lastRun.w === r.waypoint) lastRun.end = i;
+          else runs.push({ w: r.waypoint, start: i, end: i });
+        });
+        segments = runs
+          .map((run, k) => {
+            const x0 = run.start === 0 ? padL : xAt(run.start) - step / 2;
+            const x1 = run.end === n - 1 ? W - padR : xAt(run.end) + step / 2;
+            const label = shortPlace(run.w);
+            const maxChars = Math.floor((x1 - x0 - 8) / 6.2);
+            const text = maxChars < 3 ? "" : label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+            return `
+              ${k % 2 ? `<rect x="${x0.toFixed(1)}" y="${padT}" width="${(x1 - x0).toFixed(1)}" height="${plotH}" class="chart-band" />` : ""}
+              ${k > 0 ? `<line x1="${x0.toFixed(1)}" y1="${padT}" x2="${x0.toFixed(1)}" y2="${rainTop + rainH}" class="chart-divider" />` : ""}
+              ${text ? `<text x="${(x0 + 5).toFixed(1)}" y="${padT + 11}" class="chart-stop-label">${escapeHtml(text)}</text>` : ""}`;
+          })
+          .join("");
+      }
+
+      // hourly weather icons, thinned out on narrow charts
+      const iconEvery = Math.max(1, Math.ceil(17 / step));
+      const iconSize = 14;
+      const icons = rows
+        .map((r, i) => {
+          if (i % iconEvery) return "";
+          const x = (xAt(i) - iconSize / 2).toFixed(1);
+          return `<foreignObject x="${x}" y="2" width="${iconSize}" height="${iconSize}"><div class="chart-hour-icon">${weatherIconHtml(r.code)}</div></foreignObject>`;
+        })
+        .join("");
+
+      // rain probability bars
+      const barW = Math.max(2, Math.min(14, step * 0.62));
+      const bars = rows
+        .map((r, i) => {
+          if (r.precip === null || r.precip <= 0) return "";
+          const h = Math.max(1.5, (r.precip / 100) * rainH);
+          return `<rect x="${(xAt(i) - barW / 2).toFixed(1)}" y="${(rainTop + rainH - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" class="chart-rain${r.precip >= RAIN_LIKELY_PCT ? " is-likely" : ""}" />`;
+        })
+        .join("");
+      const rainAxis = `
+        <line x1="${padL}" y1="${rainTop + rainH}" x2="${W - padR}" y2="${rainTop + rainH}" class="chart-grid" />
+        <text x="${padL - 6}" y="${rainTop + rainH / 2}" class="chart-axis-label" text-anchor="end" dominant-baseline="middle">💧</text>`;
+
+      // x axis labels: pick an interval that leaves room for each label
+      const labelEvery = [1, 2, 3, 4, 6, 12].find((k) => step * k >= 36) || 12;
+      const xLabels = rows
+        .map((r, i) =>
+          i % labelEvery
+            ? ""
+            : `<text x="${xAt(i).toFixed(1)}" y="${H - 5}" class="chart-axis-label" text-anchor="middle">${formatHourShort(r.hourIndex)}</text>`
+        )
+        .join("");
+
+      // "now" marker for today
+      let nowMarker = "";
+      if (isToday) {
+        const now = new Date();
+        const frac = now.getHours() + now.getMinutes() / 60;
+        const x = padL + Math.min(n - 1, frac) * step;
+        nowMarker = `<line x1="${x.toFixed(1)}" y1="${padT - 4}" x2="${x.toFixed(1)}" y2="${rainTop + rainH}" class="chart-now" />
+          <text x="${x.toFixed(1)}" y="${padT - 6}" class="chart-now-label" text-anchor="middle">Now</text>`;
+      }
+
+      // highlighted stop time on single-stop days
+      let highlight = "";
+      if (opts.highlightMinutes !== null && opts.highlightMinutes !== undefined) {
+        const frac = Math.min(n - 1, opts.highlightMinutes / 60);
+        const x = padL + frac * step;
+        const t = temps[Math.min(n - 1, Math.floor(frac))];
+        highlight = `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" class="chart-highlight" />
+          <circle cx="${x.toFixed(1)}" cy="${yAt(t).toFixed(1)}" r="4" class="chart-highlight-dot" />`;
+      }
+
+      // label the warmest and coolest hours
+      const iMax = temps.indexOf(Math.max(...temps));
+      const iMin = temps.indexOf(Math.min(...temps));
+      const extreme = (i, above) => {
+        const [x, y] = pts[i];
+        const ty = above ? Math.max(padT + 10, y - 8) : Math.min(padT + plotH - 3, y + 15);
+        const anchor = i < 2 ? "start" : i > n - 3 ? "end" : "middle";
+        return `<text x="${x.toFixed(1)}" y="${ty.toFixed(1)}" class="chart-extreme-label" text-anchor="${anchor}">${Math.round(temps[i])}°</text>`;
+      };
+
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      svg.setAttribute("width", W);
+      svg.setAttribute("height", H);
+      svg.innerHTML = `
+        ${segments}
+        ${icons}
+        ${grid}
+        <path d="${area}" class="chart-area"></path>
+        <path d="${line}" class="chart-line"></path>
+        ${bars}
+        ${rainAxis}
+        ${xLabels}
+        ${nowMarker}
+        ${highlight}
+        ${extreme(iMax, true)}
+        ${iMin !== iMax ? extreme(iMin, false) : ""}
+        <line class="chart-crosshair" x1="0" y1="${padT}" x2="0" y2="${rainTop + rainH}"></line>
+        <circle class="chart-hover-dot" r="4.5" cx="0" cy="0"></circle>
+      `;
+      if (current !== null) showAt(current, { announce: false });
+    }
+
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "temp-chart-svg");
+    svg.setAttribute("aria-hidden", "true");
+    container.append(svg, tooltip, live);
+
+    function showAt(index, { announce: speak = false } = {}) {
+      if (!geom) return;
       const i = Math.max(0, Math.min(n - 1, index));
+      current = i;
       const row = rows[i];
       const x = geom.xAt(i);
-      const y = geom.yAt(row.temp);
-      const [desc] = weatherInfo(row.code);
-      const place = row.waypoint.geo ? row.waypoint.geo.resolvedName : row.waypoint.location;
+      const y = geom.yAt(temps[i]);
+      const { desc } = weatherInfo(row.code);
 
+      const crosshair = svg.querySelector(".chart-crosshair");
+      const dot = svg.querySelector(".chart-hover-dot");
       crosshair.setAttribute("x1", x);
       crosshair.setAttribute("x2", x);
       crosshair.classList.add("is-visible");
@@ -865,319 +1531,1021 @@
       dot.setAttribute("cy", y);
       dot.classList.add("is-visible");
 
-      tooltipLocation.textContent = place.split(",")[0];
-      tooltipMain.textContent = `${formatHourIndex(row.hourIndex)} · ${Math.round(row.temp)}°`;
-      tooltipDesc.textContent = desc;
-
-      const tw = 132;
-      const th = 52;
-      let tx = x + 8;
-      if (tx + tw > geom.width - 4) tx = x - tw - 8;
-      let ty = y - th - 8;
-      if (ty < 2) ty = y + 10;
-      tooltip.setAttribute("transform", `translate(${tx}, ${ty})`);
+      const time = formatMinutes(row.hourIndex * 60);
+      tooltip.innerHTML = `
+        ${opts.multiStop ? `<div class="tt-place">${escapeHtml(shortPlace(row.waypoint))}${row.waypoint.carried ? " · from previous day" : ""}</div>` : ""}
+        <div class="tt-main">${weatherIconHtml(row.code)} ${escapeHtml(time)} · ${fmtTemp(row.temp)}</div>
+        <div class="tt-desc">${escapeHtml(desc)}</div>
+        <div class="tt-desc">${row.precip !== null ? `${iconHtml("umbrella")} ${row.precip}%` : ""}${
+        row.wind !== null ? ` · ${iconHtml("wind")} ${fmtWind(row.wind)}` : ""
+      }</div>`;
       tooltip.classList.add("is-visible");
+      const tw = tooltip.offsetWidth;
+      const th = tooltip.offsetHeight;
+      let tx = x + 12;
+      if (tx + tw > geom.W - 2) tx = x - tw - 12;
+      if (tx < 0) tx = 0;
+      let ty = y - th - 10;
+      if (ty < 0) ty = Math.min(y + 12, geom.rainTop - th);
+      tooltip.style.transform = `translate(${Math.round(tx)}px, ${Math.round(Math.max(0, ty))}px)`;
+
+      if (speak) {
+        live.textContent = `${opts.multiStop ? `${shortPlace(row.waypoint)}, ` : ""}${time}: ${fmtTemp(row.temp)}, ${desc}${
+          row.precip !== null ? `, ${row.precip}% chance of rain` : ""
+        }`;
+      }
     }
 
     function hide() {
-      crosshair.classList.remove("is-visible");
-      dot.classList.remove("is-visible");
+      current = null;
+      pinnedByTouch = false;
+      svg.querySelector(".chart-crosshair")?.classList.remove("is-visible");
+      svg.querySelector(".chart-hover-dot")?.classList.remove("is-visible");
       tooltip.classList.remove("is-visible");
     }
 
     function indexFromClientX(clientX) {
       const rect = svg.getBoundingClientRect();
-      const scale = geom.width / rect.width;
-      const localX = (clientX - rect.left) * scale;
-      const ratio = (localX - geom.padLeft) / geom.plotW;
-      return Math.round(ratio * (n - 1));
+      const localX = ((clientX - rect.left) / rect.width) * geom.W;
+      return Math.round((localX - geom.padL) / geom.step);
     }
 
-    hitArea.addEventListener("pointermove", (e) => showAt(indexFromClientX(e.clientX)));
-    hitArea.addEventListener("pointerdown", (e) => showAt(indexFromClientX(e.clientX)));
-    hitArea.addEventListener("pointerleave", hide);
-  }
+    svg.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "mouse" || pinnedByTouch) showAt(indexFromClientX(e.clientX));
+    });
+    svg.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") pinnedByTouch = true;
+      showAt(indexFromClientX(e.clientX));
+    });
+    svg.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "mouse") hide();
+    });
+    const listeners = new AbortController();
+    function teardown() {
+      chartObserver.unobserve(container);
+      listeners.abort();
+    }
+    document.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (!container.isConnected) return teardown();
+        if (pinnedByTouch && !container.contains(e.target)) hide();
+      },
+      { signal: listeners.signal }
+    );
 
-  function escapeHtml(str) {
-    const div = document.createElement("div");
-    div.textContent = str == null ? "" : String(str);
-    return div.innerHTML;
+    container.addEventListener("keydown", (e) => {
+      let next = null;
+      const start = current ?? (isToday ? new Date().getHours() : 12);
+      if (e.key === "ArrowRight") next = current === null ? start : current + 1;
+      else if (e.key === "ArrowLeft") next = current === null ? start : current - 1;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = n - 1;
+      else if (e.key === "Escape" && current !== null) {
+        e.stopPropagation();
+        hide();
+        return;
+      }
+      if (next !== null) {
+        e.preventDefault();
+        showAt(next, { announce: true });
+      }
+    });
+    container.addEventListener("blur", hide);
+
+    container._drawChart = draw;
+    chartObserver.observe(container);
+    return container;
   }
 
   // ---------- mutation actions ----------
 
-  function addStop(date, time, location) {
-    let day = itinerary.find((d) => d.date === date);
-    const waypoint = {
-      id: newId(),
-      time: time || null,
-      location,
-      geo: null,
-      forecast: null,
-      status: "idle",
-      error: "",
-    };
-    if (day) {
-      day.waypoints.push(waypoint);
-      day.status = "idle";
-    } else {
-      day = { id: newId(), date, status: "idle", waypoints: [waypoint] };
-      itinerary.push(day);
-    }
-    persistItinerary();
-    resolveAllPending();
+  function makeWaypoint({ time, location, geo }) {
+    return { ...hydrateWaypoint({ time, location, geo }), id: newId() };
   }
 
-  function addStops(stops) {
-    for (const { date, time, location } of stops) {
-      let day = itinerary.find((d) => d.date === date);
-      const waypoint = {
-        id: newId(),
-        time: time || null,
-        location,
-        geo: null,
-        forecast: null,
-        status: "idle",
-        error: "",
-      };
-      if (day) {
-        day.waypoints.push(waypoint);
-        day.status = "idle";
-      } else {
-        day = { id: newId(), date, status: "idle", waypoints: [waypoint] };
-        itinerary.push(day);
-      }
+  function insertStop({ date, time, location, geo }) {
+    let day = itinerary.find((d) => d.date === date);
+    const waypoint = makeWaypoint({ time, location, geo });
+    if (day) day.waypoints.push(waypoint);
+    else {
+      day = { id: newId(), date, waypoints: [waypoint] };
+      itinerary.push(day);
     }
+    return { day, waypoint };
+  }
+
+  // expand: "all" opens every day that received a stop; "first" opens only
+  // the earliest upcoming one (used for bulk imports and shared trips).
+  function addStops(stops, { expand = "all" } = {}) {
+    const added = stops.map(insertStop);
     persistItinerary();
-    resolveAllPending();
+    const days = [...new Set(added.map((a) => a.day))].sort((a, b) => a.date.localeCompare(b.date));
+    const firstUpcoming = days.find((d) => classifyDate(d.date) === "forecastable");
+    days.forEach((day) => {
+      if (expand === "all" || day === firstUpcoming) collapsedDays.delete(day.id);
+      else collapsedDays.add(day.id);
+    });
+    refreshForecasts();
+    return added;
   }
 
   function removeWaypoint(dayId, waypointId) {
     const day = itinerary.find((d) => d.id === dayId);
     if (!day) return;
     day.waypoints = day.waypoints.filter((w) => w.id !== waypointId);
-    if (day.waypoints.length === 0) {
-      itinerary = itinerary.filter((d) => d.id !== dayId);
+    if (day.waypoints.length === 0) itinerary = itinerary.filter((d) => d.id !== dayId);
+    persistItinerary();
+    saveForecastStore();
+    refreshForecasts();
+  }
+
+  function updateWaypoint(dayId, waypointId, { date, time, location, geo }) {
+    const day = itinerary.find((d) => d.id === dayId);
+    if (!day) return;
+    const w = day.waypoints.find((x) => x.id === waypointId);
+    if (!w) return;
+
+    const locationChanged = location !== w.location;
+    const dateChanged = date !== day.date;
+    w.time = time || null;
+    if (locationChanged || geo) {
+      w.location = location;
+      w.geo = geo || null;
+    }
+    if (locationChanged || dateChanged) {
+      w.forecast = null;
+      w.fetchedAt = null;
+      w.status = "idle";
+      w.offline = false;
+    }
+    if (dateChanged) {
+      day.waypoints = day.waypoints.filter((x) => x.id !== waypointId);
+      if (!day.waypoints.length) itinerary = itinerary.filter((d) => d.id !== dayId);
+      let target = itinerary.find((d) => d.date === date);
+      if (!target) {
+        target = { id: newId(), date, waypoints: [] };
+        itinerary.push(target);
+      }
+      target.waypoints.push(w);
+      collapsedDays.delete(target.id);
     }
     persistItinerary();
-    renderItinerary();
+    refreshForecasts();
+  }
+
+  function restoreSnapshot(snapshot) {
+    itinerary = JSON.parse(snapshot).map(hydrateDay);
+    persistItinerary();
+    refreshForecasts();
   }
 
   function clearAllData() {
     itinerary = [];
     geocodeCache.clear();
-    forecastCache.clear();
+    forecastStore = {};
     collapsedDays.clear();
-    localStorage.removeItem(STORAGE_KEY);
+    safeRemove(STORAGE_KEY);
+    safeRemove(FORECAST_STORE_KEY);
     renderItinerary();
-    hideStatusBanner();
   }
 
-  // ---------- edit itinerary (flattened step list) ----------
+  function sampleTrip() {
+    const t = todayStr();
+    const lisbon = { lat: 38.7167, lon: -9.1333, resolvedName: "Lisbon, Lisbon District, Portugal", timezone: "Europe/Lisbon" };
+    const evora = { lat: 38.5667, lon: -7.9, resolvedName: "Evora, Évora District, Portugal", timezone: "Europe/Lisbon" };
+    const seville = { lat: 37.3828, lon: -5.9732, resolvedName: "Seville, Andalusia, Spain", timezone: "Europe/Madrid" };
+    const cordoba = { lat: 37.8916, lon: -4.7727, resolvedName: "Córdoba, Andalusia, Spain", timezone: "Europe/Madrid" };
+    const granada = { lat: 37.1882, lon: -3.6067, resolvedName: "Granada, Andalusia, Spain", timezone: "Europe/Madrid" };
+    const stop = (offset, time, geo) => ({ date: addDays(t, offset), time, location: geo.resolvedName, geo });
+    return [
+      stop(1, null, lisbon),
+      stop(2, "09:00", lisbon),
+      stop(2, "13:00", evora),
+      stop(2, "18:00", seville),
+      stop(3, null, seville),
+      stop(4, "08:30", seville),
+      stop(4, "12:30", cordoba),
+      stop(4, "17:00", granada),
+    ];
+  }
 
-  function renderEditStepsList() {
-    const container = document.getElementById("edit-steps-list");
-    container.innerHTML = "";
+  // ---------- toasts ----------
 
-    const steps = [];
-    for (const day of sortedItinerary()) {
-      for (const w of sortedWaypoints(day)) {
-        steps.push({ day, waypoint: w });
+  const toastRegion = document.getElementById("toast-region");
+
+  function showToast(message, { actionLabel, onAction, duration } = {}) {
+    const toast = document.createElement("div");
+    toast.className = "toast";
+    const text = document.createElement("span");
+    text.textContent = message;
+    toast.appendChild(text);
+    let timer;
+    const dismiss = () => {
+      clearTimeout(timer);
+      toast.classList.add("is-leaving");
+      setTimeout(() => toast.remove(), prefersReducedMotion() ? 0 : 180);
+    };
+    if (actionLabel) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action";
+      btn.textContent = actionLabel;
+      btn.addEventListener("click", () => {
+        dismiss();
+        onAction();
+      });
+      toast.appendChild(btn);
+    }
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "Dismiss");
+    close.innerHTML = iconHtml("xmark");
+    close.addEventListener("click", dismiss);
+    toast.appendChild(close);
+
+    toastRegion.appendChild(toast);
+    while (toastRegion.children.length > 3) toastRegion.firstElementChild.remove();
+    const ms = duration || (actionLabel ? 7000 : 4000);
+    const start = () => (timer = setTimeout(dismiss, ms));
+    toast.addEventListener("mouseenter", () => clearTimeout(timer));
+    toast.addEventListener("mouseleave", start);
+    toast.addEventListener("focusin", () => clearTimeout(timer));
+    toast.addEventListener("focusout", start);
+    start();
+  }
+
+  // ---------- dialogs ----------
+
+  function setupDialog(id, { onOpen, onClose } = {}) {
+    const dialog = document.getElementById(id);
+    let returnFocus = null;
+    dialog.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => dialog.close()));
+    // click on the backdrop (outside the dialog box) closes it
+    dialog.addEventListener("click", (e) => {
+      if (e.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      if (!inside) dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+      if (onClose) onClose();
+      // the opener may have been re-rendered or hidden (e.g. the welcome card
+      // disappears once a stop exists), so fall back to something visible
+      const visible = (el) => el && el.isConnected && el.getClientRects().length > 0;
+      const target = [returnFocus, document.getElementById("add-stop-btn")].find(visible) || document.getElementById("main");
+      target.focus({ preventScroll: true });
+      returnFocus = null;
+    });
+    return {
+      el: dialog,
+      open(arg) {
+        returnFocus = document.activeElement;
+        if (!dialog.open) dialog.showModal();
+        if (onOpen) onOpen(arg);
+      },
+      close: () => dialog.close(),
+    };
+  }
+
+  // ---------- location autocomplete (ARIA combobox) ----------
+
+  let comboboxCount = 0;
+
+  function attachLocationAutocomplete(input) {
+    const listId = `place-suggestions-${++comboboxCount}`;
+    const wrap = input.parentElement;
+    wrap.classList.add("combobox");
+    const list = document.createElement("ul");
+    list.id = listId;
+    list.className = "combobox-list";
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Suggested places");
+    list.hidden = true;
+    wrap.appendChild(list);
+    const check = document.createElement("span");
+    check.className = "combobox-check";
+    check.innerHTML = `${iconHtml("circle-check")}<span class="visually-hidden">Place selected</span>`;
+    wrap.appendChild(check);
+
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-expanded", "false");
+    input.setAttribute("aria-controls", listId);
+    input.setAttribute("autocomplete", "off");
+
+    let results = [];
+    let active = -1;
+    let picked = null;
+    let timer = null;
+    let seq = 0;
+
+    function close() {
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      active = -1;
+    }
+
+    function render(message) {
+      list.innerHTML = "";
+      if (message) {
+        const li = document.createElement("li");
+        li.className = "combobox-empty";
+        li.textContent = message;
+        list.appendChild(li);
+      }
+      results.forEach((geo, i) => {
+        const li = document.createElement("li");
+        li.id = `${listId}-${i}`;
+        li.className = "combobox-option";
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", String(i === active));
+        const [name, ...rest] = geo.resolvedName.split(", ");
+        li.innerHTML = `${iconHtml("location-dot")} <span><strong>${escapeHtml(name)}</strong>${
+          rest.length ? ` <span class="combobox-sub">${escapeHtml(rest.join(", "))}</span>` : ""
+        }</span>`;
+        li.addEventListener("mousedown", (e) => e.preventDefault());
+        li.addEventListener("click", () => pick(i));
+        list.appendChild(li);
+      });
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      if (active >= 0) input.setAttribute("aria-activedescendant", `${listId}-${active}`);
+      else input.removeAttribute("aria-activedescendant");
+    }
+
+    function setActive(i) {
+      active = i;
+      render();
+      list.children[active]?.scrollIntoView({ block: "nearest" });
+    }
+
+    function pick(i) {
+      const geo = results[i];
+      if (!geo) return;
+      picked = geo;
+      input.value = geo.resolvedName;
+      wrap.classList.add("is-picked");
+      input.removeAttribute("aria-invalid");
+      close();
+      input.dispatchEvent(new CustomEvent("place-picked", { detail: geo }));
+    }
+
+    async function search(q) {
+      const mySeq = ++seq;
+      try {
+        const found = await searchPlaces(q);
+        if (mySeq !== seq || document.activeElement !== input) return;
+        results = found;
+        active = results.length ? 0 : -1; // Enter picks the top match
+        if (results.length) render();
+        else render("No matching places. Try another spelling or a nearby town.");
+      } catch {
+        if (mySeq !== seq) return;
+        results = [];
+        render("Couldn't search for places. Check your connection and try again.");
       }
     }
 
+    input.addEventListener("input", () => {
+      picked = null;
+      wrap.classList.remove("is-picked");
+      input.removeAttribute("aria-invalid");
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 2) {
+        seq++;
+        results = [];
+        close();
+        return;
+      }
+      timer = setTimeout(() => search(q), 220);
+    });
+
+    input.addEventListener("keydown", (e) => {
+      const isOpen = !list.hidden && results.length > 0;
+      if (e.key === "ArrowDown" && results.length) {
+        e.preventDefault();
+        setActive(isOpen ? (active + 1) % results.length : 0);
+      } else if (e.key === "ArrowUp" && isOpen) {
+        e.preventDefault();
+        setActive(active <= 0 ? results.length - 1 : active - 1);
+      } else if (e.key === "Enter" && isOpen && active >= 0) {
+        e.preventDefault();
+        pick(active);
+      } else if (e.key === "Escape" && !list.hidden) {
+        e.preventDefault(); // don't close the dialog too
+        e.stopPropagation();
+        close();
+      }
+    });
+
+    input.addEventListener("blur", () => setTimeout(close, 120));
+
+    return {
+      // the geo for the current text, if it came from a suggestion
+      getPicked: () => (picked && picked.resolvedName === input.value.trim() ? picked : null),
+      setPicked: (geo) => {
+        picked = geo;
+        wrap.classList.toggle("is-picked", Boolean(geo) && geo.resolvedName === input.value.trim());
+      },
+      // re-open the suggestions so the user can choose one
+      prompt() {
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        if (results.length) render();
+        else if (input.value.trim().length >= 2) search(input.value.trim());
+      },
+      reset() {
+        picked = null;
+        wrap.classList.remove("is-picked");
+        input.removeAttribute("aria-invalid");
+        results = [];
+        seq++;
+        close();
+      },
+    };
+  }
+
+  // ---------- manage stops ----------
+
+  let manageDialog;
+  let editingWaypointId = null;
+
+  function openManageDialog({ editWaypointId = null } = {}) {
+    editingWaypointId = editWaypointId;
+    manageDialog.open();
+  }
+
+  function renderManageList() {
+    const container = document.getElementById("manage-list");
+    container.innerHTML = "";
+
+    const steps = [];
+    for (const day of sortedItinerary()) for (const w of sortedWaypoints(day)) steps.push({ day, w });
+
     if (!steps.length) {
-      container.innerHTML = `<p class="placeholder-msg">No stops left to edit.</p>`;
+      container.innerHTML = `<p class="placeholder-msg">No stops yet.</p>`;
       return;
     }
 
-    for (const { day, waypoint } of steps) {
-      const { rest } = formatDisplayDate(day.date);
-      const timeLabel = formatTimeLabel(waypoint.time);
-      const place = waypoint.geo ? waypoint.geo.resolvedName : waypoint.location;
-
-      const row = document.createElement("div");
-      row.className = "edit-step-row";
-      row.innerHTML = `
-        <div class="edit-step-info">
-          <div class="edit-step-date">${rest}${timeLabel ? ` · ${timeLabel}` : ""}</div>
-          <div class="edit-step-location">${escapeHtml(place)}</div>
-        </div>
-      `;
-
-      const removeBtn = document.createElement("button");
-      removeBtn.className = "icon-btn edit-step-remove";
-      removeBtn.setAttribute("aria-label", `Remove ${place}`);
-      removeBtn.innerHTML = iconHtml("trash-can");
-      removeBtn.addEventListener("click", () => {
-        removeWaypoint(day.id, waypoint.id);
-        renderEditStepsList();
-      });
-      row.appendChild(removeBtn);
-
+    let lastDate = null;
+    let focusTarget = null;
+    for (const { day, w } of steps) {
+      if (day.date !== lastDate) {
+        lastDate = day.date;
+        const h = document.createElement("h3");
+        h.className = "manage-date";
+        const rel = relativeDayLabel(day.date);
+        h.textContent = `${formatDisplayDate(day.date)}${rel ? ` · ${rel}` : ""}`;
+        container.appendChild(h);
+      }
+      const row = w.id === editingWaypointId ? renderManageEditRow(day, w) : renderManageRow(day, w);
+      if (w.id === editingWaypointId) focusTarget = row.querySelector("input[type=text]");
       container.appendChild(row);
+    }
+    if (focusTarget) {
+      focusTarget.focus();
+      focusTarget.select();
     }
   }
 
-  // ---------- modal helper ----------
+  function renderManageRow(day, w) {
+    const row = document.createElement("div");
+    row.className = "manage-row";
+    if (w.status === "error") row.classList.add("has-error");
+    const timeLabel = formatTimeLabel(w.time);
+    row.innerHTML = `
+      <div class="manage-info">
+        <div class="manage-time">${escapeHtml(timeLabel || "Start of day")}</div>
+        <div class="manage-place">${escapeHtml(placeName(w))}${
+      w.status === "error" && w.errorKind === "not-found" ? ` <span class="manage-error">${iconHtml("triangle-exclamation")} not found</span>` : ""
+    }</div>
+      </div>`;
 
-  function setupModal({ overlayId, closeIds = [], onOpen, onClose }) {
-    const overlay = document.getElementById(overlayId);
+    const actions = document.createElement("div");
+    actions.className = "manage-actions";
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "icon-btn";
+    edit.title = "Edit stop";
+    edit.setAttribute("aria-label", `Edit ${placeName(w)}`);
+    edit.innerHTML = iconHtml("pen");
+    edit.addEventListener("click", () => {
+      editingWaypointId = w.id;
+      renderManageList();
+    });
 
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon-btn icon-btn-danger";
+    remove.title = "Remove stop";
+    remove.setAttribute("aria-label", `Remove ${placeName(w)}`);
+    remove.innerHTML = iconHtml("trash-can");
+    remove.addEventListener("click", () => {
+      const snapshot = snapshotItinerary();
+      // keep focus inside the dialog: move to the next row's remove button
+      const allRemoves = [...document.querySelectorAll("#manage-list .icon-btn-danger")];
+      const idx = allRemoves.indexOf(remove);
+      removeWaypoint(day.id, w.id);
+      renderManageList();
+      const after = [...document.querySelectorAll("#manage-list .icon-btn-danger")];
+      (after[Math.min(idx, after.length - 1)] || document.querySelector("#manage-dialog .modal-close")).focus();
+      showToast(`Removed ${shortPlace(w)}`, {
+        actionLabel: "Undo",
+        onAction: () => {
+          restoreSnapshot(snapshot);
+          if (manageDialog.el.open) renderManageList();
+        },
+      });
+    });
+
+    actions.append(edit, remove);
+    row.appendChild(actions);
+    return row;
+  }
+
+  function renderManageEditRow(day, w) {
+    const form = document.createElement("form");
+    form.className = "manage-row manage-edit";
+    form.noValidate = true;
+    const uid = w.id.replace(/[^a-z0-9]/gi, "").slice(0, 12);
+    form.innerHTML = `
+      <div class="field">
+        <label for="ed-date-${uid}">Date</label>
+        <input type="date" id="ed-date-${uid}" required value="${escapeHtml(day.date)}" />
+      </div>
+      <div class="field">
+        <label for="ed-time-${uid}">Time <span class="optional">(optional)</span></label>
+        <input type="time" id="ed-time-${uid}" value="${escapeHtml(w.time || "")}" />
+      </div>
+      <div class="field field-grow">
+        <label for="ed-loc-${uid}">Location</label>
+        <input type="text" id="ed-loc-${uid}" required value="${escapeHtml(placeName(w))}" />
+      </div>
+      <p class="feedback error" role="alert" hidden></p>
+      <div class="manage-edit-actions">
+        <button type="button" class="btn btn-secondary btn-small" data-cancel>Cancel</button>
+        <button type="submit" class="btn btn-primary btn-small">Save</button>
+      </div>`;
+
+    const dateInput = form.querySelector('input[type="date"]');
+    const timeInput = form.querySelector('input[type="time"]');
+    const locInput = form.querySelector('input[type="text"]');
+    const errorEl = form.querySelector(".feedback");
+    dateInput.min = todayStr();
+    const ac = attachLocationAutocomplete(locInput);
+    if (w.geo) ac.setPicked(w.geo);
+
+    const finish = () => {
+      editingWaypointId = null;
+      renderManageList();
+      const btn = [...document.querySelectorAll("#manage-list .icon-btn")].find(
+        (b) => b.getAttribute("aria-label") === `Edit ${placeName(w)}`
+      );
+      if (btn) btn.focus();
+    };
+
+    form.querySelector("[data-cancel]").addEventListener("click", finish);
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        finish();
+      }
+    });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const date = dateInput.value;
+      const location = locInput.value.trim();
+      if (!date || !location) {
+        errorEl.textContent = !date ? "Pick a date." : "Enter a location.";
+        errorEl.hidden = false;
+        return;
+      }
+      const geo = ac.getPicked();
+      const unchangedPlace = Boolean(w.geo) && location === placeName(w);
+      if (!unchangedPlace && !geo) {
+        errorEl.textContent = "Choose a place from the suggestions.";
+        errorEl.hidden = false;
+        ac.prompt();
+        return;
+      }
+      updateWaypoint(day.id, w.id, {
+        date,
+        time: timeInput.value || null,
+        location: unchangedPlace ? w.location : location,
+        geo: unchangedPlace ? w.geo : geo,
+      });
+      showToast(`Updated ${location.split(",")[0]}`);
+      finish();
+    });
+    return form;
+  }
+
+  // ---------- menu ----------
+
+  function setupMenu(button, menu) {
+    const items = () => [...menu.querySelectorAll(".menu-item:not(:disabled)")];
     const open = () => {
-      overlay.hidden = false;
-      if (onOpen) onOpen();
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      items()[0]?.focus();
     };
-    const close = () => {
-      overlay.hidden = true;
-      if (onClose) onClose();
+    const close = ({ restoreFocus = true } = {}) => {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+      if (restoreFocus) button.focus();
     };
-
-    closeIds.forEach((id) => {
-      document.getElementById(id).addEventListener("click", close);
+    button.addEventListener("click", () => (menu.hidden ? open() : close()));
+    button.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" && menu.hidden) {
+        e.preventDefault();
+        open();
+      }
     });
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close();
+    menu.addEventListener("keydown", (e) => {
+      const list = items();
+      const idx = list.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        list[(idx + 1) % list.length].focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        list[(idx - 1 + list.length) % list.length].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        list[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        list[list.length - 1].focus();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      } else if (e.key === "Tab") {
+        close({ restoreFocus: false });
+      }
     });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !overlay.hidden) close();
+    document.addEventListener("pointerdown", (e) => {
+      if (!menu.hidden && !menu.contains(e.target) && !button.contains(e.target)) close({ restoreFocus: false });
     });
-
-    return { open, close };
+    return { close };
   }
 
-  // ---------- theme ----------
+  // ---------- theme & units ----------
 
-  const THEME_KEY = "weather-on-the-go-theme";
+  const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 
-  function applyTheme(theme) {
+  function themeChoice() {
+    const stored = safeGet(THEME_KEY);
+    return stored === "light" || stored === "dark" ? stored : "system";
+  }
+
+  function applyTheme() {
+    const choice = themeChoice();
+    const theme = choice === "system" ? (systemLight.matches ? "light" : "dark") : choice;
     document.documentElement.setAttribute("data-theme", theme);
-    const btn = document.getElementById("theme-toggle-btn");
-    btn.innerHTML = iconHtml(theme === "light" ? "sun" : "moon");
-    btn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+    document.querySelectorAll("[data-theme-choice]").forEach((el) => {
+      el.setAttribute("aria-checked", String(el.dataset.themeChoice === choice));
+    });
   }
 
-  function toggleTheme() {
-    const current = document.documentElement.getAttribute("data-theme") || "dark";
-    const next = current === "light" ? "dark" : "light";
-    localStorage.setItem(THEME_KEY, next);
-    applyTheme(next);
+  function setThemeChoice(choice) {
+    if (choice === "system") safeRemove(THEME_KEY);
+    else safeSet(THEME_KEY, choice);
+    applyTheme();
+  }
+
+  function applyUnitsUI() {
+    document.querySelectorAll("[data-units-choice]").forEach((el) => {
+      el.setAttribute("aria-checked", String(el.dataset.unitsChoice === units));
+    });
+  }
+
+  function setUnits(next) {
+    units = next;
+    safeSet(UNITS_KEY, next);
+    applyUnitsUI();
+    renderItinerary();
+  }
+
+  // ---------- initial view ----------
+
+  function pickInitiallyExpandedDay() {
+    const upcoming = sortedItinerary().filter((d) => classifyDate(d.date) === "forecastable");
+    return upcoming[0] || null;
+  }
+
+  function scrollToDay(day) {
+    if (!day) return;
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`.entry-card[data-day-id="${CSS.escape(day.id)}"]`);
+      if (!el || el === listEl.firstElementChild) return;
+      el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    });
+  }
+
+  function handleIncomingShareLink(sharedDialog) {
+    const m = location.hash.match(/^#trip=([A-Za-z0-9_-]+)$/);
+    if (!m) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    let stops;
+    try {
+      stops = decodeTrip(m[1]);
+    } catch (err) {
+      console.error(err);
+      showToast("That share link couldn't be opened. It may be incomplete.");
+      return;
+    }
+    const days = new Set(stops.map((s) => s.date)).size;
+    const summary = `${stops.length} stop${stops.length === 1 ? "" : "s"} across ${days} day${days === 1 ? "" : "s"}`;
+
+    if (!itinerary.length) {
+      addStops(stops, { expand: "first" });
+      showToast(`Opened shared trip: ${summary}.`);
+      scrollToDay(pickInitiallyExpandedDay());
+      return;
+    }
+    sharedDialog.pending = stops;
+    document.getElementById("shared-trip-summary").textContent = `This link contains a trip with ${summary}.`;
+    sharedDialog.open();
   }
 
   // ---------- wiring ----------
 
   function init() {
     itinerary = loadItinerary();
-
-    const keepExpanded = closestDay();
+    const firstOpen = pickInitiallyExpandedDay();
     itinerary.forEach((day) => {
-      if (!keepExpanded || day.id !== keepExpanded.id) collapsedDays.add(day.id);
+      if (!firstOpen || day.id !== firstOpen.id) collapsedDays.add(day.id);
     });
 
+    // --- add stop dialog ---
     const form = document.getElementById("entry-form");
     const dateInput = document.getElementById("entry-date");
     const timeInput = document.getElementById("entry-time");
     const locationInput = document.getElementById("entry-location");
-    dateInput.min = todayStr();
+    const entryFeedback = document.getElementById("entry-feedback");
+    const csvFeedback = document.getElementById("csv-feedback");
+    const locationAc = attachLocationAutocomplete(locationInput);
 
-    const addStopModal = setupModal({
-      overlayId: "add-stop-modal-overlay",
-      closeIds: ["add-stop-modal-close"],
-      onOpen: () => dateInput.focus(),
-      onClose: () => document.getElementById("add-stop-fab").focus(),
+    function renderDateStops() {
+      const box = document.getElementById("date-stops");
+      const day = itinerary.find((d) => d.date === dateInput.value);
+      if (!day) {
+        box.hidden = true;
+        return;
+      }
+      document.getElementById("date-stops-title").textContent = `Already on ${formatDisplayDate(day.date)}:`;
+      document.getElementById("date-stops-list").innerHTML = sortedWaypoints(day)
+        .map(
+          (w) =>
+            `<li><span class="date-stops-time">${escapeHtml(formatTimeLabel(w.time) || "Start of day")}</span> ${escapeHtml(
+              placeName(w)
+            )}</li>`
+        )
+        .join("");
+      box.hidden = false;
+    }
+
+    const addDialog = setupDialog("add-stop-dialog", {
+      // date/time prefill the form (from a day's "Add stop" or "Add another
+      // day"); opening without them starts from an empty form.
+      onOpen: ({ focusCsv, date = "", time = "" } = {}) => {
+        dateInput.min = todayStr();
+        dateInput.value = date;
+        timeInput.value = time || "";
+        locationInput.value = "";
+        entryFeedback.textContent = "";
+        csvFeedback.innerHTML = "";
+        renderDateStops();
+        if (focusCsv) document.querySelector('label[for="csv-file"]').scrollIntoView({ block: "nearest" });
+        else (date ? locationInput : dateInput).focus();
+      },
+      onClose: () => locationAc.reset(),
     });
-    document.getElementById("add-stop-fab").addEventListener("click", addStopModal.open);
+    openAddStop = (prefill) => addDialog.open(prefill);
+    const openAdd = () => openAddStop();
+    document.getElementById("add-stop-btn").addEventListener("click", openAdd);
+    document.getElementById("welcome-add-btn").addEventListener("click", openAdd);
+    dateInput.addEventListener("change", renderDateStops);
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       const date = dateInput.value;
       const time = timeInput.value || null;
       const location = locationInput.value.trim();
-      if (!date || !location) return;
-      addStop(date, time, location);
-      form.reset();
-      dateInput.min = todayStr();
+      if (!date || !location) {
+        entryFeedback.className = "feedback error";
+        entryFeedback.textContent = !date ? "Pick a date for this stop." : "Enter a location.";
+        (!date ? dateInput : locationInput).focus();
+        return;
+      }
+      if (date < todayStr()) {
+        entryFeedback.className = "feedback error";
+        entryFeedback.textContent = "That date has already passed.";
+        dateInput.focus();
+        return;
+      }
+      const geo = locationAc.getPicked();
+      if (!geo) {
+        entryFeedback.className = "feedback error";
+        entryFeedback.textContent = "Choose a place from the suggestions so we know exactly where you mean.";
+        locationAc.prompt();
+        return;
+      }
+      addStops([{ date, time, location: geo.resolvedName, geo }]);
+      entryFeedback.className = "feedback success";
+      entryFeedback.innerHTML = `${iconHtml("circle-check")} Added ${escapeHtml(location.split(",")[0])} on ${escapeHtml(
+        formatDisplayDate(date)
+      )}. Add another stop or close this window.`;
+      // keep the date and suggest a time 30 min later, so building a
+      // multi-stop day is quick
+      timeInput.value = time ? minutesToTime(Math.min(timeToMinutes(time) + 30, 23 * 60 + 59)) : "";
+      locationInput.value = "";
+      locationAc.reset();
+      renderDateStops();
       locationInput.focus();
     });
 
+    // --- CSV import ---
     const csvFileInput = document.getElementById("csv-file");
-    const csvFeedback = document.getElementById("csv-feedback");
+    const templateLink = document.getElementById("csv-template-link");
+    templateLink.addEventListener("click", () => {
+      templateLink.href = URL.createObjectURL(new Blob([buildCsvTemplate()], { type: "text/csv" }));
+    });
+
     csvFileInput.addEventListener("change", async () => {
       const file = csvFileInput.files[0];
       if (!file) return;
       try {
-        const text = await file.text();
-        const parsed = parseCSV(text);
-        if (!parsed.length) {
-          csvFeedback.textContent = "No valid rows found. Expected format: date,time,location";
+        const { stops, skipped } = parseCSV(await file.text());
+        const skippedHtml = skipped.length
+          ? `<details class="csv-skipped"${stops.length ? "" : " open"}><summary>${skipped.length} row${
+              skipped.length === 1 ? "" : "s"
+            } skipped</summary><ul>${skipped
+              .slice(0, 20)
+              .map((s) => `<li>Line ${s.lineNo}: ${escapeHtml(s.reason)}</li>`)
+              .join("")}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ""}</ul></details>`
+          : "";
+        if (!stops.length) {
           csvFeedback.className = "feedback error";
+          csvFeedback.innerHTML = `No stops could be imported. Expected rows like <code>29/08/2026,14:00,Paris</code>.${skippedHtml}`;
           return;
         }
-        const dayCount = new Set(parsed.map((p) => p.date)).size;
-        addStops(parsed);
-        csvFeedback.textContent = `Imported ${parsed.length} stop(s) across ${dayCount} day(s) from CSV.`;
-        csvFeedback.className = "feedback success";
-        addStopModal.close();
+        const dayCount = new Set(stops.map((p) => p.date)).size;
+        addStops(stops, { expand: "first" });
+        const msg = `Imported ${stops.length} stop${stops.length === 1 ? "" : "s"} across ${dayCount} day${dayCount === 1 ? "" : "s"}.`;
+        if (skipped.length) {
+          csvFeedback.className = "feedback warn";
+          csvFeedback.innerHTML = `${iconHtml("circle-check")} ${msg}${skippedHtml}`;
+        } else {
+          addDialog.close();
+          showToast(msg);
+        }
       } catch (err) {
         console.error(err);
-        csvFeedback.textContent = "Failed to read CSV file.";
         csvFeedback.className = "feedback error";
+        csvFeedback.textContent = "Couldn't read that file. Is it a plain-text CSV?";
       } finally {
         csvFileInput.value = "";
       }
     });
 
-    const clearDataModal = setupModal({
-      overlayId: "clear-data-modal-overlay",
-      closeIds: ["clear-data-modal-close", "clear-data-cancel-btn"],
+    document.getElementById("welcome-import-btn").addEventListener("click", () => {
+      addDialog.open({ focusCsv: true });
+      csvFileInput.click();
     });
-    document.getElementById("clear-data-btn").addEventListener("click", clearDataModal.open);
-    document.getElementById("clear-data-confirm-btn").addEventListener("click", () => {
+
+    document.getElementById("welcome-sample-btn").addEventListener("click", () => {
+      const added = addStops(sampleTrip(), { expand: "first" });
+      showToast("Loaded a sample road trip through Portugal and Spain.", {
+        actionLabel: "Remove",
+        onAction: clearAllData,
+      });
+      document.querySelector(`[data-focus-key="toggle:${added[0].day.id}"]`)?.focus();
+    });
+
+    // --- clear ---
+    const clearDialog = setupDialog("clear-dialog");
+    document.getElementById("clear-confirm-btn").addEventListener("click", () => {
+      const snapshot = snapshotItinerary();
       clearAllData();
-      clearDataModal.close();
+      clearDialog.close();
+      showToast("Cleared your itinerary.", { actionLabel: "Undo", onAction: () => restoreSnapshot(snapshot) });
     });
 
-    const editModal = setupModal({
-      overlayId: "edit-modal-overlay",
-      closeIds: ["edit-modal-close"],
-      onOpen: renderEditStepsList,
+    // --- manage ---
+    manageDialog = setupDialog("manage-dialog", {
+      onOpen: renderManageList,
+      onClose: () => (editingWaypointId = null),
     });
-    document.getElementById("edit-itinerary-btn").addEventListener("click", editModal.open);
 
-    applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
-    document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
-
-    const hamburgerBtn = document.getElementById("hamburger-btn");
-    const mobileMenu = document.getElementById("mobile-menu");
-    const closeMobileMenu = () => {
-      mobileMenu.hidden = true;
-      hamburgerBtn.setAttribute("aria-expanded", "false");
-    };
-    hamburgerBtn.addEventListener("click", () => {
-      const willOpen = mobileMenu.hidden;
-      mobileMenu.hidden = !willOpen;
-      hamburgerBtn.setAttribute("aria-expanded", String(willOpen));
+    // --- share ---
+    const shareUrlInput = document.getElementById("share-url");
+    const shareNativeBtn = document.getElementById("share-native-btn");
+    shareNativeBtn.hidden = !navigator.share;
+    const shareDialog = setupDialog("share-dialog", {
+      onOpen: () => {
+        shareUrlInput.value = shareUrl();
+        shareUrlInput.focus();
+        shareUrlInput.select();
+      },
     });
-    document.addEventListener("click", (e) => {
-      if (!mobileMenu.hidden && !mobileMenu.contains(e.target) && !hamburgerBtn.contains(e.target)) {
-        closeMobileMenu();
+    const openShare = () => shareDialog.open();
+    document.getElementById("share-btn").addEventListener("click", openShare);
+    document.getElementById("share-copy-btn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(shareUrlInput.value);
+      } catch {
+        shareUrlInput.select();
+        document.execCommand("copy");
+      }
+      shareDialog.close();
+      showToast("Link copied to clipboard.");
+    });
+    shareNativeBtn.addEventListener("click", async () => {
+      try {
+        await navigator.share({ title: "My trip forecast", url: shareUrlInput.value });
+        shareDialog.close();
+      } catch {
+        /* user cancelled */
       }
     });
-    document.getElementById("mobile-theme-btn").addEventListener("click", () => {
-      toggleTheme();
-      closeMobileMenu();
+
+    const sharedDialog = setupDialog("shared-trip-dialog", {
+      onClose: () => (sharedDialog.pending = null),
     });
-    document.getElementById("mobile-clear-btn").addEventListener("click", () => {
-      closeMobileMenu();
-      document.getElementById("clear-data-btn").click();
+    document.getElementById("shared-replace-btn").addEventListener("click", () => {
+      const stops = sharedDialog.pending;
+      const snapshot = snapshotItinerary();
+      sharedDialog.close();
+      itinerary = [];
+      collapsedDays.clear();
+      addStops(stops, { expand: "first" });
+      showToast("Replaced your trip with the shared one.", { actionLabel: "Undo", onAction: () => restoreSnapshot(snapshot) });
     });
-    document.getElementById("mobile-edit-btn").addEventListener("click", () => {
-      closeMobileMenu();
-      document.getElementById("edit-itinerary-btn").click();
+    document.getElementById("shared-merge-btn").addEventListener("click", () => {
+      const stops = sharedDialog.pending;
+      sharedDialog.close();
+      const existing = new Set(
+        itinerary.flatMap((d) => d.waypoints.map((w) => `${d.date}|${w.time || ""}|${normalize(placeName(w))}`))
+      );
+      const fresh = stops.filter((s) => !existing.has(`${s.date}|${s.time || ""}|${normalize(s.location)}`));
+      if (fresh.length) addStops(fresh);
+      showToast(fresh.length ? `Added ${fresh.length} stop${fresh.length === 1 ? "" : "s"} from the shared trip.` : "You already have all of those stops.");
     });
 
-    resolveAllPending();
-    scrollToClosestDay();
+    // --- menu ---
+    const menu = setupMenu(document.getElementById("menu-btn"), document.getElementById("app-menu"));
+    document.getElementById("app-menu").addEventListener("click", (e) => {
+      const item = e.target.closest(".menu-item");
+      if (!item || item.disabled) return;
+      if (item.dataset.themeChoice) return setThemeChoice(item.dataset.themeChoice);
+      if (item.dataset.unitsChoice) return setUnits(item.dataset.unitsChoice);
+      menu.close(); // focus returns to the menu button, so dialogs can restore it on close
+      switch (item.dataset.action) {
+        case "manage":
+          openManageDialog();
+          break;
+        case "share":
+          openShare();
+          break;
+        case "refresh":
+          refreshForecasts({ force: true });
+          announce("Refreshing forecasts");
+          break;
+        case "clear":
+          clearDialog.open();
+          break;
+      }
+    });
+
+    applyTheme();
+    systemLight.addEventListener("change", applyTheme);
+    applyUnitsUI();
+
+    // --- keep things fresh ---
+    setInterval(() => {
+      document.querySelectorAll("time[data-fetched-at]").forEach((el) => {
+        el.textContent = formatRelativeTime(Number(el.dataset.fetchedAt));
+      });
+    }, 60000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && itinerary.length) refreshForecasts();
+    });
+    window.addEventListener("online", () => itinerary.length && refreshForecasts());
+    window.addEventListener("hashchange", () => handleIncomingShareLink(sharedDialog));
+
+    refreshForecasts();
+    handleIncomingShareLink(sharedDialog);
+    scrollToDay(firstOpen);
+
+    if ("serviceWorker" in navigator && location.protocol === "https:") {
+      navigator.serviceWorker.register("sw.js").catch((err) => console.warn("Service worker failed", err));
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);
