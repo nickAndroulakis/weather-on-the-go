@@ -2313,7 +2313,7 @@
     const addDialog = setupDialog("add-stop-dialog", {
       // date/time prefill the form (from a day's "Add stop" or "Add another
       // day"); opening without them starts from an empty form.
-      onOpen: ({ focusCsv, date = "", time = "" } = {}) => {
+      onOpen: ({ date = "", time = "" } = {}) => {
         dateInput.min = todayStr();
         dateInput.value = date;
         timeInput.value = time || "";
@@ -2321,8 +2321,7 @@
         entryFeedback.textContent = "";
         csvFeedback.innerHTML = "";
         renderDateStops();
-        if (focusCsv) document.querySelector('label[for="csv-file"]').scrollIntoView({ block: "nearest" });
-        else (date ? locationInput : dateInput).focus();
+        (date ? locationInput : dateInput).focus();
       },
       onClose: () => locationAc.reset(),
     });
@@ -2412,11 +2411,6 @@
       } finally {
         csvFileInput.value = "";
       }
-    });
-
-    document.getElementById("welcome-import-btn").addEventListener("click", () => {
-      addDialog.open({ focusCsv: true });
-      csvFileInput.click();
     });
 
     document.getElementById("welcome-sample-btn").addEventListener("click", () => {
