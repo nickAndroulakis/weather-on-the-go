@@ -10,6 +10,7 @@ A weather forecast app for multi-stop trips. Build an itinerary — one or more 
 - A stop means "I'll be here from this time until my next stop". The forecast switches at each arrival time, and your last stop of a day carries over into the next day until that day's first stop (for consecutive dates). A stop without a time counts from the start of the day. Add in-between stops if you want more detail along a drive. The hourly chart marks where each stop takes over.
 - Every day shows its weather at a glance (icon, high/low, rain chance), even when collapsed. Expanded days add an hourly chart with rain-chance bars, a "now" marker, and an hourly table.
 - Edit or remove any stop from **Manage stops**, with undo.
+- **Running late?** Push back a stop and the rest of that day's stops by +15 min to +2 h, or by entering your new arrival time. A preview shows the new times, nothing moves past 23:59, later days stay as planned, and it can be undone.
 - **Share a trip as a link.** The itinerary is encoded in the URL itself, so nothing is uploaded. Opening a link lets you replace your trip or merge it in.
 - No GPS or location permission required: every forecast comes from the locations you type in or import.
 - Your itinerary and the latest forecasts are saved in the browser (`localStorage`), so the app still shows your last forecast offline. It can be installed to your home screen as a PWA. Past days are grouped away, and days beyond the 16-day forecast range show when their forecast will become available.

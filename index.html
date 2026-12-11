@@ -210,6 +210,41 @@
     </div>
   </dialog>
 
+  <!-- Running late -->
+  <dialog id="delay-dialog" class="modal" aria-labelledby="delay-title">
+    <div class="modal-header">
+      <h2 id="delay-title">Running late? <span id="delay-day" class="delay-day"></span></h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <p class="hint">Push back a stop and the rest of that day's stops. Later days stay as they are.</p>
+    <form id="delay-form" novalidate>
+      <fieldset class="delay-group">
+        <legend>Late for</legend>
+        <div id="delay-from" class="delay-from"></div>
+      </fieldset>
+      <fieldset class="delay-group">
+        <legend>By how much</legend>
+        <div class="delay-chips">
+          <label class="chip"><input type="radio" name="delay-by" value="15" /> <span>+15 min</span></label>
+          <label class="chip"><input type="radio" name="delay-by" value="30" /> <span>+30 min</span></label>
+          <label class="chip"><input type="radio" name="delay-by" value="60" /> <span>+1 h</span></label>
+          <label class="chip"><input type="radio" name="delay-by" value="120" /> <span>+2 h</span></label>
+        </div>
+        <div class="field delay-arrival">
+          <label for="delay-arrival" id="delay-arrival-label">Or new arrival time</label>
+          <input type="time" id="delay-arrival" />
+        </div>
+      </fieldset>
+      <ul id="delay-preview" class="delay-preview" aria-live="polite"></ul>
+      <p id="delay-note" class="hint"></p>
+      <p id="delay-error" class="feedback error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+        <button type="submit" id="delay-apply-btn" class="btn btn-primary" disabled>Push back</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Review imported places (CSV, pasted text, import links) -->
   <dialog id="import-dialog" class="modal" aria-labelledby="import-title">
     <div class="modal-header">

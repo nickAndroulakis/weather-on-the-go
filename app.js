@@ -1007,6 +1007,29 @@
     return btn;
   }
 
+  // "Running late?" is offered on today and upcoming days with timed stops.
+  function runningLateButton(day) {
+    if (classifyDate(day.date) === "past" || !day.waypoints.some((w) => w.time)) return null;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "link-btn late-btn";
+    btn.dataset.focusKey = `late:${day.id}`;
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.innerHTML = `${iconHtml("clock-rotate-left")} Running late?`;
+    btn.setAttribute("aria-label", `Running late on ${formatDisplayDate(day.date)}? Push back stops`);
+    btn.addEventListener("click", () => openDelayDialog(day));
+    return btn;
+  }
+
+  function dayActions(day) {
+    const actions = document.createElement("span");
+    actions.className = "entry-actions";
+    const late = runningLateButton(day);
+    if (late) actions.appendChild(late);
+    actions.appendChild(addToDayButton(day));
+    return actions;
+  }
+
   function addToDayButton(day) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -1082,7 +1105,7 @@
               formatDisplayDate(availableFrom, { weekday: false })
             )}</span>`;
       card.innerHTML = `<div class="entry-static"><span class="entry-meta">${dateHtml}${routeHtml}${tag}</span></div>`;
-      if (state.status === "out-of-range") card.firstElementChild.appendChild(addToDayButton(day));
+      if (state.status === "out-of-range") card.firstElementChild.appendChild(dayActions(day));
       return card;
     }
 
@@ -1286,7 +1309,7 @@
       status.appendChild(refresh);
     }
 
-    footer.append(status, addToDayButton(day));
+    footer.append(status, dayActions(day));
     return footer;
   }
 
@@ -2410,6 +2433,163 @@
     sharedDialog.open();
   }
 
+  // ---------- running late ----------
+  //
+  // Pushes back one stop and every later timed stop on the same day. Untimed
+  // stops ("from the start of the day") don't move, later days don't move, and
+  // nothing goes past 23:59.
+
+  const LAST_MINUTE = 23 * 60 + 59;
+  let delayDialog; // set up in init
+
+  function formatDuration(mins) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (!h) return `${m} min`;
+    return m ? `${h} h ${m} min` : `${h} h`;
+  }
+
+  // Timed stops of a day in order; these are the ones a delay can move.
+  function timedStops(day) {
+    return sortedWaypoints(day).filter((w) => w.time);
+  }
+
+  // On today, the stop you're late for is the first one still ahead of you.
+  function defaultDelayStart(day) {
+    const stops = timedStops(day);
+    if (day.date === todayStr()) {
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      return stops.find((w) => timeToMinutes(w.time) > nowMin) || stops[stops.length - 1];
+    }
+    return stops[0];
+  }
+
+  // [{ w, from, to, capped }] for the stops a delay would move.
+  function planDelay(day, fromId, delayMin) {
+    const stops = timedStops(day);
+    const start = stops.findIndex((w) => w.id === fromId);
+    if (start < 0 || !(delayMin > 0)) return [];
+    return stops.slice(start).map((w) => {
+      const from = timeToMinutes(w.time);
+      const wanted = from + delayMin;
+      return { w, from, to: Math.min(wanted, LAST_MINUTE), capped: wanted > LAST_MINUTE, wanted };
+    });
+  }
+
+  function applyDelay(day, plan, delayMin) {
+    if (!plan.length) return;
+    const snapshot = snapshotItinerary();
+    plan.forEach(({ w, to }) => (w.time = minutesToTime(to)));
+    persistItinerary();
+    refreshForecasts();
+    showToast(`Pushed back ${countLabel(plan.length, "stop")} by ${formatDuration(delayMin)}.`, {
+      actionLabel: "Undo",
+      onAction: () => restoreSnapshot(snapshot),
+    });
+  }
+
+  function openDelayDialog(day) {
+    const stops = timedStops(day);
+    if (!stops.length) return;
+    const fromList = document.getElementById("delay-from");
+    const byChips = document.querySelectorAll('#delay-form input[name="delay-by"]');
+    const arrivalInput = document.getElementById("delay-arrival");
+    const arrivalLabel = document.getElementById("delay-arrival-label");
+    const previewEl = document.getElementById("delay-preview");
+    const noteEl = document.getElementById("delay-note");
+    const errorEl = document.getElementById("delay-error");
+    const applyBtn = document.getElementById("delay-apply-btn");
+
+    document.getElementById("delay-day").textContent = formatDisplayDate(day.date);
+    const start = defaultDelayStart(day);
+    fromList.innerHTML = stops
+      .map(
+        (w) => `<label class="delay-stop"><input type="radio" name="delay-from" value="${escapeHtml(w.id)}"${
+          w === start ? " checked" : ""
+        } /> <span class="delay-stop-time">${escapeHtml(formatTimeLabel(w.time))}</span> ${escapeHtml(shortPlace(w))}</label>`
+      )
+      .join("");
+    byChips.forEach((c) => (c.checked = false));
+    arrivalInput.value = "";
+    errorEl.textContent = "";
+
+    const selectedStop = () => {
+      const id = fromList.querySelector("input:checked")?.value;
+      return stops.find((w) => w.id === id) || start;
+    };
+
+    // delay in minutes from the chips or the "new arrival" time, or null
+    const currentDelay = () => {
+      const chip = [...byChips].find((c) => c.checked);
+      if (chip) return Number(chip.value);
+      if (!arrivalInput.value) return null;
+      return timeToMinutes(arrivalInput.value) - timeToMinutes(selectedStop().time);
+    };
+
+    const update = () => {
+      const stop = selectedStop();
+      arrivalLabel.textContent = `Or new arrival at ${shortPlace(stop)}`;
+      arrivalInput.min = stop.time;
+      const delay = currentDelay();
+      errorEl.textContent = "";
+      if (delay === null) {
+        previewEl.innerHTML = `<li class="delay-empty">Choose how late you are.</li>`;
+        noteEl.textContent = "";
+        applyBtn.disabled = true;
+        applyBtn.textContent = "Push back";
+        return;
+      }
+      if (delay <= 0) {
+        previewEl.innerHTML = "";
+        noteEl.textContent = "";
+        errorEl.textContent = `Pick a time after ${formatTimeLabel(stop.time)}, the planned arrival.`;
+        applyBtn.disabled = true;
+        return;
+      }
+      const plan = planDelay(day, stop.id, delay);
+      previewEl.innerHTML = plan
+        .map(
+          ({ w, from, to, capped, wanted }) => `<li${capped ? ' class="is-capped"' : ""}>
+            <span class="delay-place">${escapeHtml(shortPlace(w))}</span>
+            <span class="delay-times">${escapeHtml(formatMinutes(from))} ${iconHtml("arrow-right", "route-label-arrow")} <strong>${escapeHtml(
+              formatMinutes(to)
+            )}</strong>${capped ? ` <span class="delay-capped">capped, would be ${escapeHtml(formatMinutes(wanted - 24 * 60))} next day</span>` : ""}</span>
+          </li>`
+        )
+        .join("");
+      const cappedCount = plan.filter((p) => p.capped).length;
+      noteEl.textContent = cappedCount
+        ? `Stops can't move past midnight, so ${cappedCount === 1 ? "1 stop is" : `${cappedCount} stops are`} kept at ${formatMinutes(LAST_MINUTE)}. Later days stay as planned.`
+        : "Later days stay as planned.";
+      applyBtn.disabled = false;
+      applyBtn.textContent = `Push back ${countLabel(plan.length, "stop")}`;
+    };
+
+    fromList.onchange = update;
+    byChips.forEach((c) => (c.onchange = () => {
+      arrivalInput.value = "";
+      update();
+    }));
+    arrivalInput.oninput = () => {
+      byChips.forEach((c) => (c.checked = false));
+      update();
+    };
+
+    document.getElementById("delay-form").onsubmit = (e) => {
+      e.preventDefault();
+      const delay = currentDelay();
+      const plan = delay > 0 ? planDelay(day, selectedStop().id, delay) : [];
+      if (!plan.length) return;
+      delayDialog.close();
+      applyDelay(day, plan, delay);
+    };
+
+    update();
+    delayDialog.open();
+    fromList.querySelector("input:checked")?.focus();
+  }
+
   // ---------- import review ----------
 
   let importDialog; // set up in init
@@ -2878,6 +3058,8 @@
         /* user cancelled */
       }
     });
+
+    delayDialog = setupDialog("delay-dialog");
 
     importDialog = setupDialog("import-dialog", {
       onClose: () => (document.getElementById("import-review").innerHTML = ""),
