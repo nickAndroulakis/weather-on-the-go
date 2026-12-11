@@ -15,6 +15,16 @@ A weather forecast app for multi-stop trips. Build an itinerary — one or more 
 - Your itinerary and the latest forecasts are saved in the browser (`localStorage`), so the app still shows your last forecast offline. It can be installed to your home screen as a PWA. Past days are grouped away, and days beyond the 16-day forecast range show when their forecast will become available.
 - °C/°F units, light/dark/system themes, keyboard and screen-reader friendly.
 
+## Trip links for AI agents
+
+Agents (or scripts) can create a ready-made trip by building a link with the itinerary as CSV after `#import=`:
+
+```
+https://weather-on-the-go.vercel.app/#import=<percent-encoded CSV: date,time,location[,lat,lon]>
+```
+
+The full instructions for agents are in [`llms.txt`](llms.txt), served at `/llms.txt` and linked from the page's `<head>`. Places with coordinates, or with a single or clearly dominant match, are added directly and shown by their proper name. Unclear ones are shown to the user to choose. CSV files and pasted text use the same rules.
+
 ## Tech stack
 
 - **No framework, no build step.** Plain HTML, CSS, and vanilla JavaScript, served as static files.

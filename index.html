@@ -10,6 +10,8 @@
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="manifest" href="manifest.webmanifest" />
+  <!-- For AI agents: /llms.txt explains how to build a link that opens a ready-made trip. -->
+  <link rel="alternate" type="text/markdown" href="/llms.txt" title="How to create a trip link (for AI agents)" />
   <link rel="stylesheet" href="style.css" />
   <link
     rel="stylesheet"
@@ -78,6 +80,7 @@
         <ul class="welcome-points">
           <li><i class="fa-solid fa-route" aria-hidden="true"></i> Each stop is where you'll be from that time on, until your next stop, even overnight. The forecast follows you from place to place.</li>
           <li><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Share your trip as a link to open it on your phone or send it to a travel buddy.</li>
+          <li><i class="fa-solid fa-robot" aria-hidden="true"></i> <span>Planning with an AI assistant? Ask it to read <a href="/llms.txt" target="_blank" rel="noopener">these instructions</a> and make you a trip link. Opening the link loads your itinerary here.</span></li>
           <li><i class="fa-solid fa-lock" aria-hidden="true"></i> Your itinerary stays in this browser. Nothing is uploaded.</li>
         </ul>
       </section>
@@ -205,6 +208,28 @@
       <button type="button" id="shared-merge-btn" class="btn btn-secondary">Add to my trip</button>
       <button type="button" id="shared-replace-btn" class="btn btn-primary">Replace my trip</button>
     </div>
+  </dialog>
+
+  <!-- Review imported places (CSV, pasted text, import links) -->
+  <dialog id="import-dialog" class="modal" aria-labelledby="import-title">
+    <div class="modal-header">
+      <h2 id="import-title">Check imported places</h2>
+      <button type="button" class="modal-close" data-close aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+    </div>
+    <p id="import-summary" class="hint"></p>
+    <form id="import-form" novalidate>
+      <div id="import-review" class="import-review"></div>
+      <details id="import-matched" class="import-matched">
+        <summary id="import-matched-label"></summary>
+        <ul id="import-matched-list"></ul>
+      </details>
+      <p id="import-error" class="feedback error" role="alert"></p>
+      <div class="modal-actions modal-actions-wrap">
+        <button type="button" class="btn btn-secondary" data-close>Cancel</button>
+        <button type="submit" id="import-add-btn" class="btn btn-secondary" value="add">Add to my trip</button>
+        <button type="submit" id="import-replace-btn" class="btn btn-primary" value="replace">Replace my trip</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Clear all -->

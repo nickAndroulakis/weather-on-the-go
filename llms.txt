@@ -1,0 +1,76 @@
+# Weather on the Go
+
+> A free web app that shows the weather forecast along a multi-day, multi-stop trip. You can create a trip for a user by building a link: put the itinerary as CSV after `#import=` in the URL. Opening the link loads the trip in the user's browser. No account, API key or server upload is involved.
+
+## Build a trip link
+
+```
+https://weather-on-the-go.vercel.app/#import=<CSV, percent-encoded>
+```
+
+1. Write the itinerary as CSV, one stop per row (format below).
+2. Percent-encode the whole CSV, including newlines, commas and quotes. Use `encodeURIComponent(csv)` in JavaScript, or `urllib.parse.quote(csv, safe="")` in Python.
+3. Append it to the URL after `#import=` and give the user the link.
+
+Everything after `#` stays in the user's browser, so the trip is never sent to a server.
+
+## CSV format
+
+Header row (recommended): `date,time,location,lat,lon`
+
+| Column     | Required | Format                                                                                                  |
+|------------|----------|---------------------------------------------------------------------------------------------------------|
+| `date`     | yes      | `YYYY-MM-DD`. `DD/MM/YYYY` also works.                                                                  |
+| `time`     | no       | `HH:MM`, 24-hour, local time at that place. Leave empty for "from the start of the day".                |
+| `location` | yes      | `"Place, Country"`, or `"Place, Region, Country"` when a country has several places with that name. Quote values that contain commas. |
+| `lat`      | no*      | Decimal degrees (WGS84), e.g. `49.7557`.                                                                |
+| `lon`      | no*      | Decimal degrees (WGS84), e.g. `6.6394`.                                                                 |
+
+\* Strongly recommended. With coordinates, the place is unambiguous and the forecast is exact. The app still looks up and shows the proper place name ("Trier, Rhineland-Palatinate, Germany"); coordinates are never shown to the user. If you leave `lat`/`lon` empty for some rows, keep the commas: `...,"Trier, Germany",,`.
+
+Always include the country in `location`, even when you give coordinates. "Leuven" alone could be in Belgium or the Netherlands.
+
+## What a stop means
+
+- A stop is where the traveller will be **from that time until their next stop**. The forecast for each hour follows the most recent stop.
+- The last stop of a day carries over into the **next calendar day** until that day's first stop. A gap of one or more days without stops doesn't carry over.
+- For long drives, add intermediate stops (e.g. every 1–2 hours of driving) to get the weather along the way, not just at the ends.
+- Several stops on the same date make a travel day. Order doesn't matter; stops are sorted by time.
+
+## Limits
+
+- Dates must be today or later. Rows with past dates are skipped.
+- Forecasts cover the next 16 days. Later days are kept and show when their forecast becomes available.
+- At most 200 stops per link.
+
+## What the user sees
+
+- When every place is clear-cut, the trip opens straight away. If the user already has a trip saved, they choose whether to add the new stops to it or replace it.
+- A place without coordinates that matches several locations (e.g. "Springfield"), or that can't be found, is shown to the user to choose or search for. Giving coordinates and a country avoids this.
+
+## Example
+
+CSV:
+
+```
+date,time,location,lat,lon
+2027-05-14,08:00,"Korlingen, Germany",49.7271,6.7248
+2027-05-16,10:00,"Trier, Germany",49.7557,6.6394
+2027-05-16,12:40,"Leuven, Belgium",50.8796,4.7009
+2027-05-16,15:25,"Zaventem, Belgium",50.8837,4.4730
+2027-05-16,18:00,"Calais, France",50.9513,1.8587
+```
+
+Link:
+
+```
+https://weather-on-the-go.vercel.app/#import=date%2Ctime%2Clocation%2Clat%2Clon%0A2027-05-14%2C08%3A00%2C%22Korlingen%2C%20Germany%22%2C49.7271%2C6.7248%0A2027-05-16%2C10%3A00%2C%22Trier%2C%20Germany%22%2C49.7557%2C6.6394%0A2027-05-16%2C12%3A40%2C%22Leuven%2C%20Belgium%22%2C50.8796%2C4.7009%0A2027-05-16%2C15%3A25%2C%22Zaventem%2C%20Belgium%22%2C50.8837%2C4.4730%0A2027-05-16%2C18%3A00%2C%22Calais%2C%20France%22%2C50.9513%2C1.8587
+```
+
+On 15 May there's no stop, so nothing carries over from Korlingen to 16 May. Before 10:00 on 16 May, the forecast shows Trier, the first stop of that day.
+
+## Notes
+
+- The app needs JavaScript; the link opens in any modern browser.
+- Links in the `#trip=` format are created by the app's own Share button. Don't build them by hand; use `#import=`.
+- Weather data comes from Open-Meteo. Place lookup uses the Open-Meteo geocoding API.

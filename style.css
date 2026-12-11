@@ -247,6 +247,7 @@ main:focus { outline: none; }
 }
 .welcome-points li { display: flex; gap: 10px; align-items: baseline; }
 .welcome-points .fa-solid { color: var(--accent); width: 1.1em; text-align: center; flex-shrink: 0; }
+.welcome-points a { color: var(--accent); }
 
 /* ---------- buttons & inputs ---------- */
 
@@ -383,6 +384,40 @@ input:focus-visible { outline-offset: 1px; }
 }
 .csv-paste textarea::placeholder { color: var(--text-dim); opacity: 0.7; }
 .csv-paste-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* import review */
+.import-review { display: grid; gap: 12px; margin-top: 12px; }
+.import-row {
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 10px 12px 12px;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  background: var(--bg-alt);
+}
+.import-row legend { padding: 0 4px; font-weight: 600; font-size: 0.92rem; }
+.import-when { color: var(--accent); font-weight: 600; font-size: 0.82rem; }
+.import-note { margin: 0 0 2px; color: var(--text-dim); font-size: 0.84rem; }
+.import-option {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.import-option:hover { background: var(--accent-soft); }
+.import-option input[type="radio"] { accent-color: var(--brand); flex-shrink: 0; }
+.import-other { align-items: center; cursor: default; }
+.import-other .field { flex: 1; min-width: 0; }
+.import-skip { color: var(--text-dim); }
+.import-matched { margin-top: 12px; font-size: 0.86rem; }
+.import-matched[hidden] { display: none; }
+.import-matched summary { cursor: pointer; color: var(--text-dim); }
+.import-matched ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 
 .csv-skipped { margin-top: 6px; color: var(--text-dim); font-size: 0.82rem; }
 .csv-skipped summary { cursor: pointer; color: var(--warn); }

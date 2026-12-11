@@ -501,6 +501,112 @@
     return geocodeCache.get(key);
   }
 
+  // ---------- resolving imported places (CSV, pasted text, import links) ----------
+  //
+  // Imported rows aren't picked from suggestions by a person, so each one is
+  // classified before it's added:
+  //   matched   - unambiguous: has coordinates, has a single match, or one
+  //               match is far bigger than the rest (10x the population)
+  //   ambiguous - several plausible places, or the country/region in the text
+  //               didn't match any of them: the user chooses
+  //   not-found / error - the user searches for the place or skips the row
+  // Stops always get a place name to display; coordinates only make the
+  // forecast precise.
+
+  const IMPORT_MAX_ROWS = 200;
+  const COORD_MATCH_KM = 30;
+  const DOMINANT_POPULATION_RATIO = 10;
+
+  function distanceKm(aLat, aLon, bLat, bLon) {
+    const rad = (d) => (d * Math.PI) / 180;
+    const h =
+      Math.sin(rad(bLat - aLat) / 2) ** 2 +
+      Math.cos(rad(aLat)) * Math.cos(rad(bLat)) * Math.sin(rad(bLon - aLon) / 2) ** 2;
+    return 12742 * Math.asin(Math.sqrt(h));
+  }
+
+  function uniqueByName(results) {
+    const seen = new Set();
+    return results.filter((r) => {
+      const key = toGeo(r).resolvedName;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  async function resolveImportStop(stop) {
+    const parts = cleanLocationParts(stop.location);
+    const hasCoords = Number.isFinite(stop.lat) && Number.isFinite(stop.lon);
+    // with coordinates the place is certain; the typed text is the fallback label
+    const coordGeo = () => ({
+      lat: stop.lat,
+      lon: stop.lon,
+      resolvedName: (parts.length ? parts.join(", ") : stop.location).slice(0, 200),
+      timezone: null,
+    });
+    if (!parts.length) return hasCoords ? { status: "matched", geo: coordGeo() } : { status: "not-found", candidates: [] };
+    const [name, ...qualifiers] = parts;
+
+    let results;
+    try {
+      results = await searchPlacesRaw(name, 20);
+    } catch {
+      return hasCoords ? { status: "matched", geo: coordGeo() } : { status: "error", candidates: [] };
+    }
+
+    if (hasCoords) {
+      // take the proper name of the matching place nearest the coordinates
+      const near = results
+        .filter((r) => normalize(r.name) === normalize(name))
+        .map((r) => ({ r, d: distanceKm(stop.lat, stop.lon, r.latitude, r.longitude) }))
+        .filter((x) => x.d <= COORD_MATCH_KM)
+        .sort((a, b) => a.d - b.d)[0];
+      const geo = near ? { ...toGeo(near.r), lat: stop.lat, lon: stop.lon } : coordGeo();
+      return { status: "matched", geo };
+    }
+
+    const exact = results.filter((r) => normalize(r.name) === normalize(name));
+    let pool = exact.length ? exact : results; // no exact name: likely a typo, so review
+    let qualifierMiss = false;
+    if (qualifiers.length) {
+      const strict = pool.filter((r) => matchesQualifiers(r, qualifiers));
+      const loose = strict.length ? strict : pool.filter((r) => matchesQualifiers(r, qualifiers.slice(-1)));
+      if (loose.length) pool = loose;
+      else qualifierMiss = true;
+    }
+    const candidates = uniqueByName(pool).sort((a, b) => (b.population || 0) - (a.population || 0));
+    if (!candidates.length) return { status: "not-found", candidates: [] };
+    const geos = candidates.slice(0, 6).map(toGeo);
+    if (qualifierMiss || !exact.length) return { status: "ambiguous", candidates: geos };
+    if (candidates.length === 1) return { status: "matched", geo: geos[0] };
+    const [top, second] = candidates;
+    if ((top.population || 0) > 0 && top.population >= DOMINANT_POPULATION_RATIO * (second.population || 0)) {
+      return { status: "matched", geo: geos[0] };
+    }
+    return { status: "ambiguous", candidates: geos };
+  }
+
+  // Resolves every stop (duplicates are looked up once, a few at a time).
+  async function resolveImportStops(stops) {
+    const keyOf = (s) => `${normalize(s.location)}|${s.lat ?? ""},${s.lon ?? ""}`;
+    const unique = [...new Map(stops.map((s) => [keyOf(s), s])).values()];
+    const results = new Map();
+    let next = 0;
+    const worker = async () => {
+      while (next < unique.length) {
+        const stop = unique[next++];
+        results.set(keyOf(stop), await resolveImportStop(stop));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, unique.length) }, worker));
+    return stops.map((stop) => ({ stop, result: results.get(keyOf(stop)) }));
+  }
+
+  function importedStop(stop, geo) {
+    return { date: stop.date, time: stop.time, location: geo.resolvedName, geo };
+  }
+
   const inflightForecasts = new Map();
 
   function fetchForecast(geo, dateStr) {
@@ -628,19 +734,43 @@
 
   // ---------- CSV import ----------
 
+  const isCoord = (v, max) => v !== "" && /^-?\d+(\.\d+)?$/.test(v) && Math.abs(Number(v)) <= max;
+
+  // Rows are date,time,location with optional lat,lon columns at the end.
+  // Coordinates are detected from a header that names them, or from two
+  // trailing numeric cells in range.
   function parseCSV(text) {
     const lines = text.split(/\r?\n/);
     const stops = [];
     const skipped = [];
     const today = todayStr();
+    let headerHasCoords = false;
 
     lines.forEach((rawLine, idx) => {
       const line = rawLine.trim();
       const lineNo = idx + 1;
       if (!line) return;
       // rows copied from a spreadsheet arrive tab-separated
-      const row = splitCsvLine(line, line.includes("\t") ? "\t" : ",").map((c) => c.trim());
-      if (stops.length === 0 && skipped.length === 0 && /date/i.test(row[0] || "")) return; // header
+      let row = splitCsvLine(line, line.includes("\t") ? "\t" : ",").map((c) => c.trim());
+      if (stops.length === 0 && skipped.length === 0 && /date/i.test(row[0] || "")) {
+        const cols = row.map((c) => c.toLowerCase());
+        headerHasCoords = cols.some((c) => /^lat/.test(c)) && cols.some((c) => /^(lon|lng)/.test(c));
+        return; // header
+      }
+
+      let lat = null;
+      let lon = null;
+      if (row.length >= 5) {
+        const [rawLat, rawLon] = row.slice(-2);
+        const looksLikeCoords = isCoord(rawLat, 90) && isCoord(rawLon, 180);
+        if (looksLikeCoords || (headerHasCoords && !rawLat && !rawLon)) {
+          row = row.slice(0, -2);
+          if (looksLikeCoords) [lat, lon] = [Number(rawLat), Number(rawLon)];
+        } else if (headerHasCoords) {
+          skipped.push({ lineNo, reason: `"${rawLat}, ${rawLon}" aren't valid coordinates` });
+          return;
+        }
+      }
 
       let rawDate, rawTime, location;
       if (row.length >= 3) {
@@ -672,7 +802,7 @@
         skipped.push({ lineNo, reason: `"${rawTime}" isn't a valid time` });
         return;
       }
-      stops.push({ date, time, location });
+      stops.push(lat === null ? { date, time, location } : { date, time, location, lat, lon });
     });
     return { stops, skipped };
   }
@@ -2249,6 +2379,12 @@
   }
 
   function handleIncomingShareLink(sharedDialog) {
+    const imp = location.hash.match(/^#import=([\s\S]+)$/);
+    if (imp) {
+      history.replaceState(null, "", location.pathname + location.search);
+      handleImportLink(imp[1]);
+      return;
+    }
     const m = location.hash.match(/^#trip=([A-Za-z0-9_-]+)$/);
     if (!m) return;
     history.replaceState(null, "", location.pathname + location.search);
@@ -2272,6 +2408,198 @@
     sharedDialog.pending = stops;
     document.getElementById("shared-trip-summary").textContent = `This link contains a trip with ${summary}.`;
     sharedDialog.open();
+  }
+
+  // ---------- import review ----------
+
+  let importDialog; // set up in init
+
+  function countLabel(n, word) {
+    return `${n} ${word}${n === 1 ? "" : "s"}`;
+  }
+
+  // Shows only the rows that need a decision, plus a list of the places that
+  // matched automatically. Resolves to { mode: "add"|"replace", stops } or null
+  // if the user cancels.
+  function openImportReview({ items, skipped = [], source }) {
+    const review = items.filter((i) => i.result.status !== "matched");
+    const matched = items.filter((i) => i.result.status === "matched");
+    const reviewEl = document.getElementById("import-review");
+    const errorEl = document.getElementById("import-error");
+    const addBtn = document.getElementById("import-add-btn");
+    const replaceBtn = document.getElementById("import-replace-btn");
+    const matchedEl = document.getElementById("import-matched");
+
+    document.getElementById("import-title").textContent = review.length ? "Check imported places" : "Open trip from link?";
+    const days = new Set(items.map((i) => i.stop.date)).size;
+    document.getElementById("import-summary").textContent = [
+      `${countLabel(items.length, "stop")} across ${countLabel(days, "day")}.`,
+      review.length ? `${review.length === 1 ? "1 place needs" : `${review.length} places need`} your choice.` : "",
+      skipped.length ? `${countLabel(skipped.length, "row")} skipped (past or invalid dates, times or places).` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    errorEl.textContent = "";
+    reviewEl.innerHTML = "";
+    const choices = review.map((item, idx) => {
+      const { stop, result } = item;
+      const fs = document.createElement("fieldset");
+      fs.className = "import-row";
+      const when = `${formatDisplayDate(stop.date)}${stop.time ? ` · ${formatTimeLabel(stop.time)}` : ""}`;
+      const note =
+        result.status === "ambiguous"
+          ? "Several places match. Which one do you mean?"
+          : result.status === "error"
+            ? "We couldn't look this place up. Search for it below, or skip it."
+            : "We couldn't find this place. Search for it below, or skip it.";
+      fs.innerHTML = `
+        <legend><span class="import-when">${escapeHtml(when)}</span> “${escapeHtml(stop.location)}”</legend>
+        <p class="import-note">${escapeHtml(note)}</p>
+        ${(result.candidates || [])
+          .map((g, k) => {
+            const [name, ...rest] = g.resolvedName.split(", ");
+            return `<label class="import-option"><input type="radio" name="imp-${idx}" value="c${k}" />
+              <span><strong>${escapeHtml(name)}</strong> <span class="combobox-sub">${escapeHtml(rest.join(", "))}</span></span></label>`;
+          })
+          .join("")}
+        <div class="import-option import-other">
+          <input type="radio" name="imp-${idx}" value="other" aria-label="Another place" />
+          <div class="field field-grow">
+            <label for="imp-${idx}-search">${result.candidates && result.candidates.length ? "Another place" : "Search for the place"}</label>
+            <input type="text" id="imp-${idx}-search" placeholder="Search for a place" />
+          </div>
+        </div>
+        <label class="import-option import-skip"><input type="radio" name="imp-${idx}" value="skip" /> Skip this stop</label>`;
+      reviewEl.appendChild(fs);
+      const search = fs.querySelector(`#imp-${idx}-search`);
+      const ac = attachLocationAutocomplete(search);
+      const otherRadio = fs.querySelector('input[value="other"]');
+      search.addEventListener("focus", () => (otherRadio.checked = true));
+      search.addEventListener("place-picked", () => (otherRadio.checked = true));
+      return { item, fs, ac };
+    });
+
+    matchedEl.hidden = matched.length === 0;
+    matchedEl.open = review.length === 0;
+    document.getElementById("import-matched-label").textContent = review.length
+      ? `${countLabel(matched.length, "place")} matched automatically`
+      : `${countLabel(matched.length, "place")}`;
+    document.getElementById("import-matched-list").innerHTML = matched
+      .map(({ stop, result }) => {
+        const same = normalize(result.geo.resolvedName) === normalize(stop.location);
+        return `<li><span class="import-when">${escapeHtml(formatDisplayDate(stop.date))}${
+          stop.time ? ` · ${escapeHtml(formatTimeLabel(stop.time))}` : ""
+        }</span> ${same ? "" : `${escapeHtml(stop.location)} ${iconHtml("arrow-right", "route-label-arrow")} `}<strong>${escapeHtml(
+          result.geo.resolvedName
+        )}</strong></li>`;
+      })
+      .join("");
+
+    const hasTrip = itinerary.length > 0;
+    if (source === "link") {
+      addBtn.hidden = !hasTrip;
+      addBtn.textContent = "Add to my trip";
+      addBtn.className = "btn btn-secondary";
+      replaceBtn.hidden = false;
+      replaceBtn.textContent = hasTrip ? "Replace my trip" : "Create trip";
+    } else {
+      addBtn.hidden = false;
+      addBtn.textContent = "Add stops";
+      addBtn.className = "btn btn-primary";
+      replaceBtn.hidden = true;
+    }
+
+    return new Promise((resolve) => {
+      const form = document.getElementById("import-form");
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        form.removeEventListener("submit", onSubmit);
+        importDialog.el.removeEventListener("close", onClose);
+        resolve(value);
+      };
+      const onClose = () => finish(null);
+      const onSubmit = (e) => {
+        e.preventDefault();
+        const stops = matched.map(({ stop, result }) => importedStop(stop, result.geo));
+        for (const { item, fs, ac } of choices) {
+          const choice = fs.querySelector("input[type=radio]:checked");
+          const fail = (msg, focusEl) => {
+            errorEl.textContent = msg;
+            (focusEl || fs.querySelector("input")).focus();
+          };
+          if (!choice) return fail(`Choose a place for “${item.stop.location}”, or skip it.`);
+          if (choice.value === "skip") continue;
+          if (choice.value === "other") {
+            const geo = ac.getPicked();
+            if (!geo) return fail(`Pick a place from the suggestions for “${item.stop.location}”.`, fs.querySelector("input[type=text]"));
+            stops.push(importedStop(item.stop, geo));
+          } else {
+            stops.push(importedStop(item.stop, item.result.candidates[Number(choice.value.slice(1))]));
+          }
+        }
+        const mode = (e.submitter && e.submitter.value) || (replaceBtn.hidden ? "add" : "replace");
+        finish({ mode, stops });
+        importDialog.close();
+      };
+      form.addEventListener("submit", onSubmit);
+      importDialog.el.addEventListener("close", onClose);
+      importDialog.open();
+      if (choices.length) choices[0].fs.querySelector("input").focus();
+    });
+  }
+
+  // Adds or replaces with imported stops, with undo for a replaced trip.
+  function applyImport({ mode, stops }) {
+    if (!stops.length) return;
+    if (mode === "replace" && itinerary.length) {
+      const snapshot = snapshotItinerary();
+      itinerary = [];
+      collapsedDays.clear();
+      addStops(stops, { expand: "first" });
+      showToast(`Replaced your trip with ${countLabel(stops.length, "stop")}.`, {
+        actionLabel: "Undo",
+        onAction: () => restoreSnapshot(snapshot),
+      });
+    } else {
+      const wasEmpty = !itinerary.length;
+      addStops(stops, { expand: "first" });
+      showToast(wasEmpty ? `Created your trip with ${countLabel(stops.length, "stop")}.` : `Added ${countLabel(stops.length, "stop")}.`);
+    }
+    scrollToDay(pickInitiallyExpandedDay());
+  }
+
+  // #import=<url-encoded CSV>: the agent-friendly link format (see /llms.txt).
+  async function handleImportLink(raw) {
+    let text;
+    try {
+      // tolerate "+" for spaces (form-style encoding); dates, times and place names never contain "+"
+      text = decodeURIComponent(raw.replace(/\+/g, " "));
+    } catch {
+      showToast("That trip link couldn't be read. It may be incomplete.");
+      return;
+    }
+    const { stops, skipped } = parseCSV(text);
+    if (!stops.length) {
+      showToast("That trip link has no upcoming stops we could read.");
+      return;
+    }
+    if (stops.length > IMPORT_MAX_ROWS) {
+      showToast(`That trip link has too many stops (the limit is ${IMPORT_MAX_ROWS}).`);
+      return;
+    }
+    announce("Looking up the places in this trip link");
+    const items = await resolveImportStops(stops);
+    const clear = items.every((i) => i.result.status === "matched");
+    if (clear && !itinerary.length) {
+      applyImport({ mode: "replace", stops: items.map((i) => importedStop(i.stop, i.result.geo)) });
+      if (skipped.length) showToast(`${countLabel(skipped.length, "row")} in the link couldn't be used (past or invalid).`);
+      return;
+    }
+    const choice = await openImportReview({ items, skipped, source: "link" });
+    if (choice) applyImport(choice);
   }
 
   // ---------- wiring ----------
@@ -2379,8 +2707,12 @@
       templateLink.href = URL.createObjectURL(new Blob([buildCsvTemplate()], { type: "text/csv" }));
     });
 
-    // Shared by file upload and pasted text. Returns true if any stops were added.
-    function importCsvText(text) {
+    // Shared by file upload and pasted text. Places are looked up first; any
+    // that aren't clear-cut go through the review dialog. Returns true if any
+    // stops were added.
+    let importBusy = false;
+    async function importCsvText(text) {
+      if (importBusy) return false;
       const { stops, skipped } = parseCSV(text);
       const skippedHtml = skipped.length
         ? `<details class="csv-skipped"${stops.length ? "" : " open"}><summary>${skipped.length} row${
@@ -2395,9 +2727,44 @@
         csvFeedback.innerHTML = `No stops could be imported. Expected rows like <code>29/08/2026,14:00,Paris</code>.${skippedHtml}`;
         return false;
       }
-      const dayCount = new Set(stops.map((p) => p.date)).size;
-      addStops(stops, { expand: "first" });
-      const msg = `Imported ${stops.length} stop${stops.length === 1 ? "" : "s"} across ${dayCount} day${dayCount === 1 ? "" : "s"}.`;
+      if (stops.length > IMPORT_MAX_ROWS) {
+        csvFeedback.className = "feedback error";
+        csvFeedback.textContent = `That's ${stops.length} stops; the limit for one import is ${IMPORT_MAX_ROWS}.`;
+        return false;
+      }
+
+      importBusy = true;
+      csvFeedback.className = "feedback";
+      csvFeedback.innerHTML = `${iconHtml("spinner", "fa-spin-pulse")} Looking up ${countLabel(
+        new Set(stops.map((s) => normalize(s.location))).size,
+        "place"
+      )}…`;
+      let finalStops;
+      try {
+        const items = await resolveImportStops(stops);
+        if (items.every((i) => i.result.status === "matched")) {
+          finalStops = items.map((i) => importedStop(i.stop, i.result.geo));
+        } else {
+          const choice = await openImportReview({ items, source: "csv" });
+          if (!choice) {
+            csvFeedback.className = "feedback";
+            csvFeedback.textContent = "Import cancelled. Nothing was added.";
+            return false;
+          }
+          finalStops = choice.stops;
+        }
+      } finally {
+        importBusy = false;
+      }
+      if (!finalStops.length) {
+        csvFeedback.className = "feedback";
+        csvFeedback.textContent = "All stops were skipped. Nothing was added.";
+        return false;
+      }
+
+      const dayCount = new Set(finalStops.map((p) => p.date)).size;
+      addStops(finalStops, { expand: "first" });
+      const msg = `Imported ${countLabel(finalStops.length, "stop")} across ${countLabel(dayCount, "day")}.`;
       if (skipped.length) {
         csvFeedback.className = "feedback warn";
         csvFeedback.innerHTML = `${iconHtml("circle-check")} ${msg}${skippedHtml}`;
@@ -2412,7 +2779,7 @@
       const file = csvFileInput.files[0];
       if (!file) return;
       try {
-        importCsvText(await file.text());
+        await importCsvText(await file.text());
       } catch (err) {
         console.error(err);
         csvFeedback.className = "feedback error";
@@ -2439,7 +2806,7 @@
       resetPastePanel();
       pasteToggle.focus();
     });
-    pastePanel.addEventListener("submit", (e) => {
+    pastePanel.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!pasteText.value.trim()) {
         csvFeedback.className = "feedback error";
@@ -2447,7 +2814,7 @@
         pasteText.focus();
         return;
       }
-      if (importCsvText(pasteText.value)) pasteText.value = "";
+      if (await importCsvText(pasteText.value)) pasteText.value = "";
     });
     pasteText.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -2510,6 +2877,10 @@
       } catch {
         /* user cancelled */
       }
+    });
+
+    importDialog = setupDialog("import-dialog", {
+      onClose: () => (document.getElementById("import-review").innerHTML = ""),
     });
 
     const sharedDialog = setupDialog("shared-trip-dialog", {
