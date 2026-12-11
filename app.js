@@ -638,7 +638,8 @@
       const line = rawLine.trim();
       const lineNo = idx + 1;
       if (!line) return;
-      const row = splitCsvLine(line).map((c) => c.trim());
+      // rows copied from a spreadsheet arrive tab-separated
+      const row = splitCsvLine(line, line.includes("\t") ? "\t" : ",").map((c) => c.trim());
       if (stops.length === 0 && skipped.length === 0 && /date/i.test(row[0] || "")) return; // header
 
       let rawDate, rawTime, location;
@@ -676,7 +677,7 @@
     return { stops, skipped };
   }
 
-  function splitCsvLine(line) {
+  function splitCsvLine(line, delimiter = ",") {
     const result = [];
     let cur = "";
     let inQuotes = false;
@@ -687,7 +688,7 @@
           cur += '"';
           i++;
         } else inQuotes = !inQuotes;
-      } else if (c === "," && !inQuotes) {
+      } else if (c === delimiter && !inQuotes) {
         result.push(cur);
         cur = "";
       } else {
@@ -2310,6 +2311,7 @@
       box.hidden = false;
     }
 
+    let resetPastePanel = () => {}; // set up with the CSV paste panel below
     const addDialog = setupDialog("add-stop-dialog", {
       // date/time prefill the form (from a day's "Add stop" or "Add another
       // day"); opening without them starts from an empty form.
@@ -2320,6 +2322,7 @@
         locationInput.value = "";
         entryFeedback.textContent = "";
         csvFeedback.innerHTML = "";
+        resetPastePanel();
         renderDateStops();
         (date ? locationInput : dateInput).focus();
       },
@@ -2376,40 +2379,80 @@
       templateLink.href = URL.createObjectURL(new Blob([buildCsvTemplate()], { type: "text/csv" }));
     });
 
+    // Shared by file upload and pasted text. Returns true if any stops were added.
+    function importCsvText(text) {
+      const { stops, skipped } = parseCSV(text);
+      const skippedHtml = skipped.length
+        ? `<details class="csv-skipped"${stops.length ? "" : " open"}><summary>${skipped.length} row${
+            skipped.length === 1 ? "" : "s"
+          } skipped</summary><ul>${skipped
+            .slice(0, 20)
+            .map((s) => `<li>Line ${s.lineNo}: ${escapeHtml(s.reason)}</li>`)
+            .join("")}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ""}</ul></details>`
+        : "";
+      if (!stops.length) {
+        csvFeedback.className = "feedback error";
+        csvFeedback.innerHTML = `No stops could be imported. Expected rows like <code>29/08/2026,14:00,Paris</code>.${skippedHtml}`;
+        return false;
+      }
+      const dayCount = new Set(stops.map((p) => p.date)).size;
+      addStops(stops, { expand: "first" });
+      const msg = `Imported ${stops.length} stop${stops.length === 1 ? "" : "s"} across ${dayCount} day${dayCount === 1 ? "" : "s"}.`;
+      if (skipped.length) {
+        csvFeedback.className = "feedback warn";
+        csvFeedback.innerHTML = `${iconHtml("circle-check")} ${msg}${skippedHtml}`;
+      } else {
+        addDialog.close();
+        showToast(msg);
+      }
+      return true;
+    }
+
     csvFileInput.addEventListener("change", async () => {
       const file = csvFileInput.files[0];
       if (!file) return;
       try {
-        const { stops, skipped } = parseCSV(await file.text());
-        const skippedHtml = skipped.length
-          ? `<details class="csv-skipped"${stops.length ? "" : " open"}><summary>${skipped.length} row${
-              skipped.length === 1 ? "" : "s"
-            } skipped</summary><ul>${skipped
-              .slice(0, 20)
-              .map((s) => `<li>Line ${s.lineNo}: ${escapeHtml(s.reason)}</li>`)
-              .join("")}${skipped.length > 20 ? `<li>…and ${skipped.length - 20} more</li>` : ""}</ul></details>`
-          : "";
-        if (!stops.length) {
-          csvFeedback.className = "feedback error";
-          csvFeedback.innerHTML = `No stops could be imported. Expected rows like <code>29/08/2026,14:00,Paris</code>.${skippedHtml}`;
-          return;
-        }
-        const dayCount = new Set(stops.map((p) => p.date)).size;
-        addStops(stops, { expand: "first" });
-        const msg = `Imported ${stops.length} stop${stops.length === 1 ? "" : "s"} across ${dayCount} day${dayCount === 1 ? "" : "s"}.`;
-        if (skipped.length) {
-          csvFeedback.className = "feedback warn";
-          csvFeedback.innerHTML = `${iconHtml("circle-check")} ${msg}${skippedHtml}`;
-        } else {
-          addDialog.close();
-          showToast(msg);
-        }
+        importCsvText(await file.text());
       } catch (err) {
         console.error(err);
         csvFeedback.className = "feedback error";
         csvFeedback.textContent = "Couldn't read that file. Is it a plain-text CSV?";
       } finally {
         csvFileInput.value = "";
+      }
+    });
+
+    const pasteToggle = document.getElementById("csv-paste-toggle");
+    const pastePanel = document.getElementById("csv-paste-panel");
+    const pasteText = document.getElementById("csv-paste-text");
+    const setPasteOpen = (open) => {
+      pastePanel.hidden = !open;
+      pasteToggle.setAttribute("aria-expanded", String(open));
+      if (open) pasteText.focus();
+    };
+    resetPastePanel = () => {
+      pasteText.value = "";
+      setPasteOpen(false);
+    };
+    pasteToggle.addEventListener("click", () => setPasteOpen(pastePanel.hidden));
+    document.getElementById("csv-paste-cancel").addEventListener("click", () => {
+      resetPastePanel();
+      pasteToggle.focus();
+    });
+    pastePanel.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!pasteText.value.trim()) {
+        csvFeedback.className = "feedback error";
+        csvFeedback.textContent = "Paste some rows first.";
+        pasteText.focus();
+        return;
+      }
+      if (importCsvText(pasteText.value)) pasteText.value = "";
+    });
+    pasteText.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        pastePanel.requestSubmit();
       }
     });
 

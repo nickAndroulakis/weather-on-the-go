@@ -146,9 +146,22 @@
         <i class="fa-solid fa-file-csv" aria-hidden="true"></i> Choose CSV file
       </label>
       <input type="file" id="csv-file" class="visually-hidden" accept=".csv,text/csv" />
+      <button type="button" id="csv-paste-toggle" class="btn btn-secondary" aria-expanded="false" aria-controls="csv-paste-panel">
+        <i class="fa-solid fa-paste" aria-hidden="true"></i> Paste CSV
+      </button>
       <a id="csv-template-link" class="text-link" download="weather-on-the-go-template.csv" href="#"><i class="fa-solid fa-download" aria-hidden="true"></i> Download a template</a>
     </div>
-    <p class="hint">One stop per row: <code>date,time,location</code>. Time is optional.</p>
+    <form id="csv-paste-panel" class="csv-paste" hidden>
+      <label for="csv-paste-text">Paste your rows</label>
+      <textarea id="csv-paste-text" rows="6" spellcheck="false" aria-describedby="csv-paste-hint"
+        placeholder="date,time,location&#10;29/08/2026,,&quot;Lisbon, Portugal&quot;&#10;30/08/2026,09:00,&quot;Lisbon, Portugal&quot;&#10;30/08/2026,13:00,&quot;Evora, Portugal&quot;"></textarea>
+      <span id="csv-paste-hint" class="visually-hidden">Press Control or Command plus Enter to import.</span>
+      <div class="csv-paste-actions">
+        <button type="button" id="csv-paste-cancel" class="btn btn-secondary btn-small">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-small"><i class="fa-solid fa-file-import" aria-hidden="true"></i> Import</button>
+      </div>
+    </form>
+    <p class="hint">One stop per row: <code>date,time,location</code>. Time is optional. Rows copied from a spreadsheet work too.</p>
     <div id="csv-feedback" class="feedback" role="status" aria-live="polite"></div>
   </dialog>
 
