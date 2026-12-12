@@ -6,10 +6,11 @@ A weather forecast app for multi-stop trips. Build an itinerary — one or more 
 
 ## What it does
 
-- Add stops by date, optional time and location. Location suggestions as you type let you pick the right "Paris" or "Córdoba". You can also bulk-import a CSV with `date,time,location` columns (a template is downloadable; skipped rows are listed with the reason).
+- Add stops by date, optional time and location. You pick the location from the suggestions as you type, so the right "Paris" or "Córdoba" is used. Each day has **Add stop to this day** (prefilled 30 minutes after its latest stop), and **Add another day** starts the day after your trip at 08:00.
+- Bulk-import stops as CSV (`date,time,location`, with optional `lat,lon`), from a file or by pasting the text. A template is downloadable. Clear matches are added directly. Places that match several locations, or none, are listed for you to choose before anything is added. Skipped rows are listed with the reason.
 - A stop means "I'll be here from this time until my next stop". The forecast switches at each arrival time, and your last stop of a day carries over into the next day until that day's first stop (for consecutive dates). A stop without a time counts from the start of the day. Add in-between stops if you want more detail along a drive. The hourly chart marks where each stop takes over.
 - Every day shows its weather at a glance (icon, high/low, rain chance), even when collapsed. Expanded days add an hourly chart with rain-chance bars, a "now" marker, and an hourly table.
-- Edit or remove any stop from **Manage stops**, with undo.
+- Edit or remove any stop from **Manage stops**, with undo. Forecasts refresh when you return to the app or come back online, or on demand per day or for the whole trip.
 - **Running late?** Push back a stop and the rest of that day's stops by +15 min to +2 h, or by entering your new arrival time. A preview shows the new times, nothing moves past 23:59, later days stay as planned, and it can be undone.
 - **Share a trip as a link.** The itinerary is encoded in the URL itself, so nothing is uploaded. Opening a link lets you replace your trip or merge it in.
 - No GPS or location permission required: every forecast comes from the locations you type in or import.

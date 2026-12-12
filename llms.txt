@@ -37,6 +37,15 @@ Always include the country in `location`, even when you give coordinates. "Leuve
 - For long drives, add intermediate stops (e.g. every 1–2 hours of driving) to get the weather along the way, not just at the ends.
 - Several stops on the same date make a travel day. Order doesn't matter; stops are sorted by time.
 
+## After the link is opened
+
+The user manages the trip in the app, so you don't need to make a new link for small changes:
+
+- **Running late?** Each day with timed stops has this button. It pushes back a chosen stop and the rest of that day's stops by 15 min to 2 h, or to a new arrival time the user enters. Times are capped at 23:59 and later days stay as planned. It can be undone.
+- Stops can be added, edited or removed, and the trip can be shared with the app's Share button.
+
+Only build a new link when the plan itself changes (new places or days). If the user already has a trip saved, opening it lets them add the new stops or replace the trip.
+
 ## Limits
 
 - Dates must be today or later. Rows with past dates are skipped.
